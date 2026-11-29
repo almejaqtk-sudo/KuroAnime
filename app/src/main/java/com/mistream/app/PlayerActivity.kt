@@ -323,7 +323,8 @@ class PlayerActivity : Activity() {
         val v = if (mostrar) View.VISIBLE else View.GONE
         barra.visibility = v
         bAtras.visibility = v
-        val vSalto = if (mostrar && listaServidores.isNotEmpty()) View.VISIBLE else View.GONE
+        // Los ±10 s solo en el reproductor web: el nativo (ExoPlayer) ya trae los suyos
+        val vSalto = if (mostrar && modoWeb && listaServidores.isNotEmpty()) View.VISIBLE else View.GONE
         bRetro.visibility = vSalto
         bAdelante.visibility = vSalto
         bAnterior.visibility = if (indiceEp > 0) View.VISIBLE else View.GONE
@@ -801,7 +802,6 @@ class PlayerActivity : Activity() {
         runOnUiThread {
             actualizarBarra()
             mostrarBarraWeb()
-            Toast.makeText(this, "Video detectado: toca \"Nativo\" para usar el reproductor de la app", Toast.LENGTH_LONG).show()
         }
     }
 
