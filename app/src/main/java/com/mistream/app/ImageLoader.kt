@@ -50,7 +50,7 @@ object ImageLoader {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
     }
 
-    private fun descargar(url: String, referer: String): ByteArray? {
+    private fun descargar(url: String, referer: String, cookiesDe: String = url): ByteArray? {
         val con = URL(url).openConnection() as HttpURLConnection
         try {
             con.connectTimeout = 15000
@@ -61,13 +61,14 @@ object ImageLoader {
                 "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
             )
             con.setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-            con.setRequestProperty("Referer", referer)
-            // Sitios con Cloudflare (AnimeOnline Ninja): la portada necesita la cookie cf_clearance
-            Cloudflare.cookies(url)?.takeIf { it.isNotEmpty() }?.let { con.setRequestProperty("Cookie", it) }
+            if (referer.isNotEmpty()) con.setRequestProperty("Referer", referer)
+            // Sitios con Cloudflare: la portada puede necesitar la cookie cf_clearance (del CDN o del sitio)
+            (Cloudflare.cookies(url) ?: Cloudflare.cookies(cookiesDe))?.takeIf { it.isNotEmpty() }
+                ?.let { con.setRequestProperty("Cookie", it) }
             val codigo = con.responseCode
             if (codigo !in 200..299) return null
             val tipo = con.contentType?.lowercase().orEmpty()
-            if (tipo.isNotEmpty() && !tipo.startsWith("image/") && !tipo.contains("octet-stream")) return null
+            if (tipo.startsWith("text/") || tipo.contains("json")) return null
             return con.inputStream.use { it.readBytes() }
         } finally {
             con.disconnect()
@@ -75,24 +76,35 @@ object ImageLoader {
     }
 
     // Lee la imagen del disco o la descarga (se llama desde un hilo del pool).
-    // Primero prueba el origen del CDN y, si hay hotlink protection, el Referer del módulo VeoHentai.
+    // Un módulo puede pedir su Referer con "#kref=<url>" al final de la portada (hotlink protection).
+    // Orden de intentos: Referer del módulo, origen del CDN, VeoHentai y, por último, sin Referer.
     private fun obtener(url: String): Bitmap? {
         cache.get(url)?.let { return it }
         val archivo = File(dir(), nombreArchivo(url))
-        val bytes = if (archivo.exists()) {
-            archivo.readBytes()
-        } else {
-            val parsed = URL(url)
+        var bytes: ByteArray? = if (archivo.exists()) archivo.readBytes() else null
+        var bmp = bytes?.let { decodificar(it) }
+        if (bmp == null) {
+            archivo.delete() // caché dañada
+            val limpia = url.substringBefore("#")
+            val kref = Regex("kref=([^&]+)").find(url.substringAfter("#", ""))?.groupValues?.get(1)
+                ?.let { try { java.net.URLDecoder.decode(it, "UTF-8") } catch (e: Exception) { null } }
+            val parsed = URL(limpia)
             val origen = "${parsed.protocol}://${parsed.host}/"
-            val b = descargar(url, origen) ?: descargar(url, "https://veohentai.com/") ?: return null
+            val intentos = listOfNotNull(kref, origen, "https://veohentai.com/", "").distinct()
+            bytes = null
+            for (ref in intentos) {
+                bytes = try { descargar(limpia, ref, kref ?: limpia) } catch (e: Exception) { null }
+                if (bytes != null) break
+            }
+            val b = bytes ?: return null
+            bmp = decodificar(b) ?: return null
             try {
                 archivo.writeBytes(b)
             } catch (e: Exception) {
                 // sin caché en disco, no pasa nada
             }
-            b
         }
-        return decodificar(bytes)
+        return bmp
     }
 
     // Versión diminuta de la imagen: al estirarla se ve borrosa (para el fondo de la portada)
