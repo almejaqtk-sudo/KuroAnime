@@ -766,7 +766,10 @@ class PlayerActivity : Activity() {
             "allowfullscreen></iframe>" +
             "<script>window.postMessage({kuroEscala:'" + modoCss(idxEscala) + "'},'*');</script>" +
             "</body></html>"
-        web?.loadDataWithBaseURL("https://localhost/", html, "text/html", "utf-8", null)
+        // El iframe debe verse "dentro" del sitio del módulo: VOE, Filemoon, etc. bloquean la incrustación
+        // si la página padre no es un dominio autorizado ("embedding from this domain is not allowed")
+        val padre = (srv.headers["Referer"] ?: srv.headers["referer"] ?: "").ifEmpty { "https://localhost/" }
+        web?.loadDataWithBaseURL(padre, html, "text/html", "utf-8", null)
     }
 
     // ¿Esta petición es la página del servidor (y no un recurso suelto)?
