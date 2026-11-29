@@ -176,6 +176,15 @@ class DetalleActivity : Activity() {
         cargarRelacionadosAutomaticos()
     }
 
+    // Portada a pantalla completa (pellizcar para acercar, un toque para cerrar)
+    private fun verPortadaGrande() {
+        val dialogo = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val visor = ImagenZoom(this) { dialogo.dismiss() }
+        dialogo.setContentView(visor)
+        dialogo.show()
+        ImageLoader.cargarGrande(portada, visor)
+    }
+
     private fun crearCabecera(): View {
         val cab = LinearLayout(this)
         cab.orientation = LinearLayout.VERTICAL
@@ -192,6 +201,7 @@ class DetalleActivity : Activity() {
         Ui.redondear(img, dp(16).toFloat())
         fila.addView(img, LinearLayout.LayoutParams(dp(120), dp(180)))
         ImageLoader.cargar(portada, img)
+        if (portada.isNotEmpty()) img.setOnClickListener { verPortadaGrande() }
 
         val textos = LinearLayout(this)
         textos.orientation = LinearLayout.VERTICAL

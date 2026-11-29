@@ -39,12 +39,12 @@ object ImageLoader {
     }
 
     // Reduce la imagen al tamaño que se necesita: carga rápido y gasta poca memoria
-    private fun decodificar(bytes: ByteArray): Bitmap? {
+    private fun decodificar(bytes: ByteArray, anchoMax: Int = ANCHO_MAX): Bitmap? {
         val medida = BitmapFactory.Options()
         medida.inJustDecodeBounds = true
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, medida)
         var muestra = 1
-        while (medida.outWidth / (muestra * 2) >= ANCHO_MAX) muestra *= 2
+        while (medida.outWidth / (muestra * 2) >= anchoMax) muestra *= 2
         val o = BitmapFactory.Options()
         o.inSampleSize = muestra
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
@@ -115,6 +115,26 @@ object ImageLoader {
     }
 
     fun cargar(url: String, vista: ImageView) = poner(url, url, vista, false)
+
+    // Para el visor de pantalla completa: muestra al instante la versión pequeña (si ya está en memoria)
+    // y la cambia por una de mayor calidad (hasta 2048 px de ancho) cuando termina de leerla.
+    fun cargarGrande(url: String, vista: ImageView) {
+        val clave = url + "#grande"
+        vista.tag = clave
+        if (url.isEmpty()) return
+        cache.get(url)?.let { vista.setImageBitmap(it) }
+        pool.execute {
+            try {
+                val chica = obtener(url) ?: return@execute
+                vista.post { if (vista.tag == clave && vista.drawable == null) vista.setImageBitmap(chica) }
+                val archivo = File(dir(), nombreArchivo(url))
+                val grande = if (archivo.exists()) decodificar(archivo.readBytes(), 2048) else null
+                if (grande != null) vista.post { if (vista.tag == clave) vista.setImageBitmap(grande) }
+            } catch (e: Exception) {
+                // se queda la versión pequeña
+            }
+        }
+    }
 
     fun cargarDesenfocada(url: String, vista: ImageView) = poner(url + "#borrosa", url, vista, true)
 
