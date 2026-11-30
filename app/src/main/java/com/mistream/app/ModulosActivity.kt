@@ -305,7 +305,10 @@ Reglas: el "tipo" del servidor puede ser mp4, hls o dash. Puedes añadir "header
         }
 
         // Módulos que vienen dentro de la app (assets/modulos)
-        val catalogo = Catalogo.listar().filter { it.categoria == Repositorio.CATEGORIAS[categoriaSel] }
+        // Solo se muestran los que aún NO están instalados: al instalar uno, pasa arriba a la lista de instalados
+        val catalogo = Catalogo.listar().filter {
+            it.categoria == Repositorio.CATEGORIAS[categoriaSel] && Catalogo.idInstalado(prefs, it) == null
+        }
         if (catalogo.isNotEmpty()) {
             val t = TextView(this)
             t.text = "Disponibles en la app"
