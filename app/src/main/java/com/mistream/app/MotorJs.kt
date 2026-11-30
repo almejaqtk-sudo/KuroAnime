@@ -12,7 +12,7 @@ import java.net.URL
 
 object MotorJs {
 
-    private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) KuroAnime"
+    private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AniKai"
 
     // Lo que ven los módulos: http.get(url, headers), http.json(url, headers) y log(texto)
     private const val PRELUDIO = """

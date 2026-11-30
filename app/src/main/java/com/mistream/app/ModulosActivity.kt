@@ -15,6 +15,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -34,7 +35,7 @@ class ModulosActivity : Activity() {
 
     private fun dp(v: Int) = Ui.dp(this, v)
 
-    private val plantilla = """Quiero que me crees un módulo para mi app KuroAnime. Un módulo es un archivo JSON con este formato exacto (responde solo con el JSON, sin explicaciones ni bloques de código):
+    private val plantilla = """Quiero que me crees un módulo para mi app AniKai. Un módulo es un archivo JSON con este formato exacto (responde solo con el JSON, sin explicaciones ni bloques de código):
 
 {
   "nombre": "Nombre del módulo",
@@ -80,18 +81,11 @@ Reglas: el "tipo" del servidor puede ser mp4, hls o dash. Puedes añadir "header
         cab.gravity = Gravity.CENTER_VERTICAL
         val logo = LinearLayout(this)
         logo.orientation = LinearLayout.HORIZONTAL
-        val kuro = TextView(this)
-        kuro.text = "Kuro"
-        kuro.setTextColor(Color.WHITE)
-        kuro.textSize = 28f
-        kuro.setTypeface(null, Typeface.BOLD)
-        val anime = TextView(this)
-        anime.text = "Anime"
-        anime.setTextColor(Ui.ROSA)
-        anime.textSize = 28f
-        anime.setTypeface(null, Typeface.BOLD)
-        logo.addView(kuro)
-        logo.addView(anime)
+        logo.addView(ImageView(this).apply {
+            setImageResource(R.drawable.logo_anikai)
+            adjustViewBounds = true
+            contentDescription = "Anikai"
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(58)))
         cab.addView(
             logo,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)

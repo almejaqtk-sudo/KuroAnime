@@ -547,7 +547,7 @@ class DetalleActivity : Activity() {
         connection.doOutput = true
         connection.setRequestProperty("Content-Type", "application/json")
         connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("User-Agent", "KuroAnime/1.0")
+        connection.setRequestProperty("User-Agent", "AniKai/1.0")
         try {
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             if (connection.responseCode !in 200..299) return emptyList()

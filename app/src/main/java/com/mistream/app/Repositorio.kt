@@ -213,7 +213,7 @@ object Repositorio {
             conexion.connectTimeout = 12000
             conexion.readTimeout = 15000
             conexion.instanceFollowRedirects = true
-            conexion.setRequestProperty("User-Agent", "KuroAnime/1.0")
+            conexion.setRequestProperty("User-Agent", "AniKai/1.0")
             try {
                 if (conexion.responseCode !in 200..299) return
                 conexion.inputStream.bufferedReader().use { it.readText() }

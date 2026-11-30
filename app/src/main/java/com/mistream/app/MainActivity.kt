@@ -44,7 +44,7 @@ class MainActivity : Activity() {
     private lateinit var accionesFavoritos: LinearLayout
     private lateinit var tabsCarpetas: LinearLayout
     private lateinit var textoLogo: TextView
-    private lateinit var textoLogoAnime: TextView
+    private lateinit var logoAnikai: ImageView
     private lateinit var menuFavoritos: TextView
     private lateinit var pModulo: TextView
     private val pestanas = mutableListOf<TextView>()
@@ -128,20 +128,24 @@ class MainActivity : Activity() {
 
         val logo = LinearLayout(this)
         logo.orientation = LinearLayout.HORIZONTAL
+        // Título "Favoritos" (solo en esa pestaña) y logo Anikai (en las demás)
         val kuro = TextView(this)
         textoLogo = kuro
-        kuro.text = "Kuro"
+        kuro.text = "Favoritos"
         kuro.setTextColor(Color.WHITE)
         kuro.textSize = 28f
         kuro.setTypeface(null, Typeface.BOLD)
-        val anime = TextView(this)
-        textoLogoAnime = anime
-        anime.text = "Anime"
-        anime.setTextColor(Ui.ROSA)
-        anime.textSize = 28f
-        anime.setTypeface(null, Typeface.BOLD)
+        kuro.visibility = View.GONE
+        // Logo "Anikai" (el mismo del ícono, adaptado al fondo oscuro)
+        val anikai = ImageView(this)
+        anikai.setImageResource(R.drawable.logo_anikai)
+        anikai.adjustViewBounds = true
+        anikai.contentDescription = "Anikai"
+        anikai.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(58))
+        logoAnikai = anikai
+        logo.gravity = Gravity.CENTER_VERTICAL
         logo.addView(kuro)
-        logo.addView(anime)
+        logo.addView(anikai)
         cabecera.addView(
             logo,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -497,8 +501,8 @@ class MainActivity : Activity() {
         cabecera.visibility = View.VISIBLE
         pModulo.visibility = if (pestana == 2) View.GONE else View.VISIBLE
         menuFavoritos.visibility = if (pestana == 2) View.VISIBLE else View.GONE
-        textoLogo.text = if (pestana == 2) "Favoritos" else "Kuro"
-        textoLogoAnime.visibility = if (pestana == 2) View.GONE else View.VISIBLE
+        textoLogo.visibility = if (pestana == 2) View.VISIBLE else View.GONE
+        logoAnikai.visibility = if (pestana == 2) View.GONE else View.VISIBLE
         accionesFavoritos.visibility = View.GONE
         val scrollTabs = contenidoTabsCarpetas()
         scrollTabs.visibility = if (pestana == 2 && Favoritos.nombresCarpetas(prefs).isNotEmpty()) View.VISIBLE else View.GONE
@@ -1028,7 +1032,7 @@ class MainActivity : Activity() {
     private fun crearCopiaSeguridad() {
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"
-            putExtra(Intent.EXTRA_TITLE, "KuroAnime_backup.json")
+            putExtra(Intent.EXTRA_TITLE, "AniKai_backup.json")
         }
         startActivityForResult(intent, 8101)
     }
@@ -1055,7 +1059,7 @@ class MainActivity : Activity() {
                         is Set<*> -> values.put(k, JSONArray(v.toList()))
                     }
                 }
-                root.put("app", "KuroAnime"); root.put("version", 1); root.put("preferences", values)
+                root.put("app", "AniKai"); root.put("version", 1); root.put("preferences", values)
                 contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(root.toString(2)) }
                 Toast.makeText(this, "Copia de seguridad guardada", Toast.LENGTH_LONG).show()
             } else if (requestCode == 8102) {
