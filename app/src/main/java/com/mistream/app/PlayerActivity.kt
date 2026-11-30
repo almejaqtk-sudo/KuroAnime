@@ -392,14 +392,68 @@ class PlayerActivity : Activity() {
 (function(){
   if (window.__kuroEscala) return; window.__kuroEscala = true;
   var modo = 'contain', st = null;
-  function aplicar(){
+  // Propiedades que se fuerzan en el <video>. Algunos reproductores (p. ej. Dmpro) le dan al <video>
+  // el tamaño exacto del video con estilos en línea: ahí object-fit no basta, hay que estirar la caja.
+  var PROPS = ['object-fit','width','height','max-width','max-height','min-width','min-height','top','left'];
+  function css(){ return 'video{object-fit:' + modo + ' !important;}'; }
+  function ponerEstilo(raiz, viejo){
     try {
-      if (!st || !st.isConnected) {
-        st = document.createElement('style');
-        (document.head || document.documentElement).appendChild(st);
+      if (!viejo || !viejo.isConnected) {
+        viejo = document.createElement('style');
+        (raiz.head || raiz.documentElement || raiz).appendChild(viejo);
       }
-      st.textContent = 'video{object-fit:' + modo + ' !important;}';
+      viejo.textContent = css();
     } catch(e) {}
+    return viejo;
+  }
+  // Busca <video> también dentro de Shadow DOM abiertos (la regla del <head> no llega ahí)
+  function videos(raiz, out){
+    try {
+      var vs = raiz.querySelectorAll('video');
+      for (var i = 0; i < vs.length; i++) out.push(vs[i]);
+      var todos = raiz.querySelectorAll('*');
+      for (var j = 0; j < todos.length; j++) {
+        var sr = todos[j].shadowRoot;
+        if (sr) { sr.__kuroSt = ponerEstilo(sr, sr.__kuroSt); videos(sr, out); }
+      }
+    } catch(e) {}
+    return out;
+  }
+  function ajustarVideo(v){
+    var s = v.style;
+    if (!v.__kuroOrig) {
+      v.__kuroOrig = {};
+      for (var i = 0; i < PROPS.length; i++) {
+        v.__kuroOrig[PROPS[i]] = [s.getPropertyValue(PROPS[i]), s.getPropertyPriority(PROPS[i])];
+      }
+    }
+    if (modo === 'contain') {
+      // Ajustar: se deja el video como lo tenía el reproductor
+      for (var k = 0; k < PROPS.length; k++) {
+        var o = v.__kuroOrig[PROPS[k]];
+        if (o[0]) s.setProperty(PROPS[k], o[0], o[1]); else s.removeProperty(PROPS[k]);
+      }
+      s.setProperty('object-fit', 'contain', 'important');
+      return;
+    }
+    s.setProperty('object-fit', modo, 'important');
+    s.setProperty('width', '100%', 'important');
+    s.setProperty('height', '100%', 'important');
+    s.setProperty('max-width', 'none', 'important');
+    s.setProperty('max-height', 'none', 'important');
+    s.setProperty('min-width', '0', 'important');
+    s.setProperty('min-height', '0', 'important');
+    var pos = '';
+    try { pos = getComputedStyle(v).position; } catch(e) {}
+    if (pos === 'absolute' || pos === 'fixed') {
+      s.setProperty('top', '0', 'important');
+      s.setProperty('left', '0', 'important');
+    }
+  }
+  function aplicar(){
+    st = ponerEstilo(document, st);
+    var vs = videos(document, []);
+    for (var i = 0; i < vs.length; i++) { try { ajustarVideo(vs[i]); } catch(e) {} }
   }
   function reenviar(){
     for (var i = 0; i < window.frames.length; i++) {
@@ -412,7 +466,7 @@ class PlayerActivity : Activity() {
   });
   aplicar();
   document.addEventListener('DOMContentLoaded', aplicar);
-  setInterval(function(){ aplicar(); reenviar(); }, 1500);
+  setInterval(function(){ aplicar(); reenviar(); }, 1000);
 })();
 """
 
