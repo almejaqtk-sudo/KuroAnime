@@ -112,6 +112,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("mistream", MODE_PRIVATE)
         Repositorio.asegurarIntegrado(prefs)
+        Catalogo.actualizarInstalados(prefs)
 
         val raiz = LinearLayout(this)
         raiz.orientation = LinearLayout.VERTICAL

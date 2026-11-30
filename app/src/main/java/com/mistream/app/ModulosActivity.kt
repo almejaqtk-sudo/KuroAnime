@@ -303,6 +303,117 @@ Reglas: el "tipo" del servidor puede ser mp4, hls o dash. Puedes añadir "header
                 listaCont.addView(tarjeta(m), p)
             }
         }
+
+        // Módulos que vienen dentro de la app (assets/modulos)
+        val catalogo = Catalogo.listar().filter { it.categoria == Repositorio.CATEGORIAS[categoriaSel] }
+        if (catalogo.isNotEmpty()) {
+            val t = TextView(this)
+            t.text = "Disponibles en la app"
+            t.setTextColor(Color.WHITE)
+            t.textSize = 18f
+            t.setTypeface(null, Typeface.BOLD)
+            t.setPadding(dp(2), dp(18), 0, dp(10))
+            listaCont.addView(t)
+            for (e in catalogo) {
+                val p = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                p.bottomMargin = dp(10)
+                listaCont.addView(tarjetaCatalogo(e), p)
+            }
+        }
+    }
+
+    // Tarjeta del catálogo: ícono, nombre, sitio, versión y botón descargar / quitar
+    private fun tarjetaCatalogo(e: Catalogo.Entrada): View {
+        val instalado = Catalogo.idInstalado(prefs, e) != null
+        val fila = LinearLayout(this)
+        fila.orientation = LinearLayout.HORIZONTAL
+        fila.gravity = Gravity.CENTER_VERTICAL
+        fila.setPadding(dp(12), dp(12), dp(12), dp(12))
+        fila.background = Ui.fondo(this, Ui.PILDORA, 18)
+
+        val icono: View = if (e.icono != null) {
+            ImageView(this).apply {
+                setImageBitmap(e.icono)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = Ui.fondo(this@ModulosActivity, chip, 16)
+                clipToOutline = true
+            }
+        } else {
+            TextView(this).apply {
+                text = e.nombre.take(1).uppercase()
+                gravity = Gravity.CENTER
+                textSize = 22f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                background = Ui.fondo(this@ModulosActivity, chip, 16)
+            }
+        }
+        fila.addView(icono, LinearLayout.LayoutParams(dp(56), dp(56)))
+
+        val centro = LinearLayout(this)
+        centro.orientation = LinearLayout.VERTICAL
+        centro.setPadding(dp(12), 0, dp(8), 0)
+        val nombre = TextView(this)
+        nombre.text = e.nombre
+        nombre.setTextColor(Color.WHITE)
+        nombre.textSize = 17f
+        nombre.setTypeface(null, Typeface.BOLD)
+        nombre.maxLines = 1
+        nombre.ellipsize = TextUtils.TruncateAt.END
+        centro.addView(nombre)
+        val sub = TextView(this)
+        sub.text = (if (e.sitio.isNotEmpty()) "Servidor de " + e.sitio else "Módulo de la app") +
+            (if (e.version.isNotEmpty()) "\nVersión " + e.version else "")
+        sub.setTextColor(Ui.GRIS)
+        sub.textSize = 12f
+        sub.maxLines = 2
+        sub.ellipsize = TextUtils.TruncateAt.END
+        centro.addView(sub)
+        fila.addView(centro, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val boton = TextView(this)
+        boton.text = if (instalado) "🗑" else "⬇"
+        boton.textSize = 20f
+        boton.gravity = Gravity.CENTER
+        boton.setTextColor(if (instalado) Color.WHITE else teal)
+        boton.background = Ui.fondo(this, Ui.PILDORA, 24, Ui.BORDE)
+        fila.addView(boton, LinearLayout.LayoutParams(dp(64), dp(44)))
+
+        boton.setOnClickListener {
+            if (instalado) {
+                AlertDialog.Builder(this)
+                    .setTitle("Quitar módulo")
+                    .setMessage(e.nombre + "\n\nPuedes volver a instalarlo cuando quieras.")
+                    .setPositiveButton("Quitar") { _, _ ->
+                        Catalogo.quitar(prefs, e)
+                        refrescar()
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            } else {
+                boton.isEnabled = false
+                boton.text = "…"
+                Thread {
+                    val error = try {
+                        Catalogo.instalar(prefs, e); null
+                    } catch (ex: Exception) {
+                        ex.message ?: "error"
+                    }
+                    runOnUiThread {
+                        refrescar()
+                        Toast.makeText(
+                            this,
+                            if (error == null) "Instalado: " + e.nombre else "No se pudo instalar: " + error,
+                            if (error == null) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }.start()
+            }
+        }
+        return fila
     }
 
     private fun tarjeta(m: Repositorio.Instalado): View {
