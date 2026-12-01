@@ -164,29 +164,61 @@ function relationLabel(t, base) {
   return n ? 'Temporada ' + n[1] : 'Relacionado';
 }
 async function relatedOf(title, pageUrl, doc) {
-  const out = [], seen = new Set([pageUrl.replace(/\/+$/, '')]);
+  const selfKey = pageUrl.replace(/\/+$/, '');
+  const out = [], byUrl = new Map();
   const push = it => {
     const k = it.url.replace(/\/+$/, '');
-    if (seen.has(k)) return;
-    seen.add(k); out.push(it);
+    if (k === selfKey) return;
+    const prev = byUrl.get(k);
+    if (prev) {
+      // Si el bloque del sitio lo marcó genérico, se mejora la etiqueta (Temporada N / Película...)
+      if (prev.relation === 'Relacionado' && it.relation !== 'Relacionado') prev.relation = it.relation;
+      if (!prev.cover && it.cover) prev.cover = it.cover;
+      return;
+    }
+    byUrl.set(k, it); out.push(it);
   };
-  // 1) Si la ficha tiene su propio bloque de relacionados, se usa
+  const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+  // 1) Bloque propio de la ficha (si existe)
   for (const a of Array.from(doc.querySelectorAll('[class*="relacion"] a[href*="/donghua/"], [class*="related"] a[href*="/donghua/"]'))) {
     const img = a.querySelector('img');
     const t = cleanTitle(first(a, ['.md-card-title', 'h5', 'h4', 'h3']) || attr(img, ['alt']) || txt(a));
     if (t) push({ title: t, url: abs(attr(a, ['href']), pageUrl), cover: imgSrc(img, pageUrl), relation: 'Relacionado' });
   }
-  // 2) Otras temporadas / películas con el mismo nombre base
+
+  // 2) Misma saga: se busca por varias consultas (la búsqueda del sitio falla con comas/puntuación
+  //    o con títulos largos) y se filtra por nombre base normalizado o por el slug de la URL.
   const base = baseTitle(title);
-  if (base.length >= 3) {
-    const norm = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
-    const nb = norm(base);
-    const found = parseCards(await get('/busquedas/' + encodeURIComponent(base)), BASE_URL);
+  const nb = norm(base);
+  const slug = slugOf(pageUrl);
+  const baseSlug = slug.replace(/-(?:temporada-|season-)?\d{1,3}$/i, '').replace(/-(?:i{1,3}|iv|v|vi{0,3}|ix|x)$/i, '');
+  const sameSaga = it => {
+    const nt = norm(it.title);
+    if (nb && (nt === nb || nt.startsWith(nb + ' '))) return true;
+    const sl = slugOf(it.url);
+    return !!baseSlug && baseSlug.length >= 4 && (sl === baseSlug || sl.startsWith(baseSlug + '-'));
+  };
+  const words = nb.split(' ').filter(Boolean);
+  const queries = [];
+  const addQ = q => { q = q.trim(); if (q.length >= 3 && !queries.includes(q)) queries.push(q); };
+  addQ(nb);                                   // "please spare my life" (sin comas)
+  if (words.length > 3) addQ(words.slice(0, 3).join(' '));
+  if (words.length > 2) addQ(words.slice(0, 2).join(' '));
+  addQ(words.slice().sort((x, y) => y.length - x.length)[0] || '');  // palabra más larga
+  for (const q of queries) {
+    let found = [];
+    try { found = parseCards(await get('/busquedas/' + encodeURIComponent(q)), BASE_URL); } catch (_) { continue; }
+    let hits = 0;
     for (const it of found) {
-      if (!norm(it.title).startsWith(nb)) continue; // solo la misma saga
+      if (!sameSaga(it)) continue;
+      hits++;
       push({ title: it.title, url: it.url, cover: it.cover, relation: relationLabel(it.title, base) });
     }
+    // Con una consulta que ya devolvió la saga basta; si no, se prueba la siguiente
+    if (hits >= 2) break;
   }
+
   const num = r => { const m = r.relation.match(/Temporada (\d+)/); return m ? Number(m[1]) : r.relation === 'Película' ? 500 : 900; };
   return out.sort((a, b) => num(a) - num(b)).slice(0, 20);
 }
