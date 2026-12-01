@@ -856,7 +856,11 @@ class DetalleActivity : Activity() {
         val mi = ++busquedaServidores
         val espera = ventanaBuscando { busquedaServidores++ }
         Thread {
-            val buenos = Servidores.filtrarFuncionales(servidores)
+            val buenos = try {
+                Servidores.filtrarFuncionales(servidores)
+            } catch (e: Exception) {
+                servidores.filter { it.tipo != "external" }
+            }
             runOnUiThread {
                 espera.dismiss()
                 if (isFinishing || mi != busquedaServidores) return@runOnUiThread

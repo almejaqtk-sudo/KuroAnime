@@ -19,6 +19,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -549,7 +550,11 @@ class PlayerActivity : Activity() {
             return
         }
         Thread {
-            val buenos = if (sinNavegador.size > 1) Servidores.filtrarFuncionales(sinNavegador) else sinNavegador
+            val buenos = try {
+                if (sinNavegador.size > 1) Servidores.filtrarFuncionales(sinNavegador) else sinNavegador
+            } catch (e: Exception) {
+                sinNavegador
+            }
             runOnUiThread {
                 if (isFinishing || indiceEp != i) return@runOnUiThread
                 if (buenos.isEmpty()) {
@@ -740,6 +745,34 @@ class PlayerActivity : Activity() {
                 error: WebResourceError
             ) {
                 if (esPaginaDelServidor(request)) falloWeb()
+            }
+
+            // Si el proceso del WebView muere (poca memoria, reproductor pesado) y no se maneja,
+            // Android cierra TODA la app y al reabrirla vuelves a las portadas.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                runOnUiThread {
+                    try {
+                        vistaCompleta?.let { raiz.removeView(it) }
+                        vistaCompleta = null
+                        callbackCompleta = null
+                        raiz.removeView(view)
+                        view.destroy()
+                    } catch (e: Exception) {
+                    }
+                    web = null
+                    modoWeb = false
+                    barraWebVisible = false
+                    vistaExo.visibility = View.VISIBLE
+                    actualizarBarra()
+                    if (!isFinishing) {
+                        Toast.makeText(
+                            this@PlayerActivity,
+                            "El servidor web se cerró (poca memoria). Elige otro servidor.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                return true
             }
         }
         w.webChromeClient = object : WebChromeClient() {
