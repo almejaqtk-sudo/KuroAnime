@@ -129,7 +129,6 @@ class PlayerActivity : Activity() {
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
-        CrashLog.paso(applicationContext, "Player.onCreate")
         super.onCreate(savedInstanceState)
 
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -520,7 +519,6 @@ class PlayerActivity : Activity() {
     }
 
     private fun cargarEpisodio(i: Int) {
-        CrashLog.paso(applicationContext, "cargarEpisodio $i")
         if (i !in episodios.indices) return
         // En servidores web no se puede medir el avance: al pasar al siguiente se da por visto el anterior
         if (modoWeb && i == indiceEp + 1) {
@@ -653,7 +651,6 @@ class PlayerActivity : Activity() {
     }
 
     private fun usarServidor(idx: Int) {
-        CrashLog.paso(applicationContext, "usarServidor idx=$idx de ${listaServidores.size}")
         if (idx !in listaServidores.indices) return
         val elegido = listaServidores[idx]
         // El servidor que usas queda guardado: al pasar al siguiente episodio se mantiene
@@ -832,7 +829,6 @@ class PlayerActivity : Activity() {
 
     private fun cargarWeb() {
         val srv = urlsWeb[indiceWeb]
-        CrashLog.paso(applicationContext, "cargarWeb ${srv.tipo} ${srv.url}")
         directoDetectado = null
         hostWeb = Uri.parse(srv.url).host ?: ""
         actualizarBarra()
@@ -1045,21 +1041,8 @@ class PlayerActivity : Activity() {
         player?.pause()
     }
 
-    // Diagnóstico: avisa QUIÉN cerró el reproductor (se ve como un aviso al volver atrás)
-    override fun finish() {
-        try {
-            val quien = Throwable().stackTrace.drop(1).take(5)
-                .joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber }
-            CrashLog.paso(applicationContext, "Player.finish() <- $quien")
-            Toast.makeText(applicationContext, "Reproductor cerrado por: $quien", Toast.LENGTH_LONG).show()
-        } catch (_: Throwable) {
-        }
-        super.finish()
-    }
-
     override fun onDestroy() {
         super.onDestroy()
-        CrashLog.paso(applicationContext, "Player.onDestroy finishing=$isFinishing")
         player?.release()
         player = null
         web?.let {
