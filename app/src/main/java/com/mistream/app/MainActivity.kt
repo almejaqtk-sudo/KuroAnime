@@ -1073,7 +1073,8 @@ class MainActivity : Activity() {
                     val k = keys.next(); val v = values.get(k)
                     when (v) {
                         is Boolean -> editor.putBoolean(k, v)
-                        is Int -> editor.putInt(k, v)
+                        // JSON no distingue Int de Long: las posiciones de reproducción deben ser Long
+                        is Int -> if (k.startsWith("pos_")) editor.putLong(k, v.toLong()) else editor.putInt(k, v)
                         is Long -> editor.putLong(k, v)
                         is Double -> editor.putFloat(k, v.toFloat())
                         is String -> editor.putString(k, v)

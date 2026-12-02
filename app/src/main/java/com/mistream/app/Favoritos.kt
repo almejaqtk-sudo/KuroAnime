@@ -106,8 +106,17 @@ object Progreso {
     fun clavePos(titulo: String, ep: String) = "pos_" + titulo + "_" + ep
     private fun claveVisto(titulo: String, ep: String) = "visto_" + titulo + "_" + ep
 
-    fun posicion(prefs: SharedPreferences, titulo: String, ep: String): Long =
-        prefs.getLong(clavePos(titulo, ep), 0L)
+    // Tolerante: si una copia restaurada dejó el valor como Int, se lee igual y se corrige a Long
+    fun posicion(prefs: SharedPreferences, titulo: String, ep: String): Long {
+        val k = clavePos(titulo, ep)
+        return try {
+            prefs.getLong(k, 0L)
+        } catch (e: ClassCastException) {
+            val v = (prefs.all[k] as? Number)?.toLong() ?: 0L
+            prefs.edit().remove(k).putLong(k, v).apply()
+            v
+        }
+    }
 
     fun esVisto(prefs: SharedPreferences, titulo: String, ep: String): Boolean =
         prefs.getBoolean(claveVisto(titulo, ep), false)

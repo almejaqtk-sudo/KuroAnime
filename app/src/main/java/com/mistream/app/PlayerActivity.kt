@@ -530,7 +530,7 @@ class PlayerActivity : Activity() {
         indiceServ = 0
         listaServidores = emptyList()
         reproduciendo = false
-        posInicial = prefs.getLong(clave(), 0L)
+        posInicial = Progreso.posicion(prefs, itemTitulo, episodios[i].titulo)
         Progreso.guardarUltimo(prefs, itemTitulo, episodios[i].titulo)
         if (servidores.isEmpty()) {
             Toast.makeText(this, "Sin servidores", Toast.LENGTH_LONG).show()
