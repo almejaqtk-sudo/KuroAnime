@@ -892,7 +892,9 @@ class DetalleActivity : Activity() {
         CrashLog.paso(applicationContext, "Detalle.abrirReproductor indice=$indice")
         val intent = Intent(this, PlayerActivity::class.java)
         intent.putExtra("item", titulo)
-        intent.putExtra("episodios", episodiosJson)
+        // La lista completa NO va por el Intent (series largas superan el límite de Android)
+        EpisodiosHolder.json = episodiosJson
+        intent.putExtra("episodios_mem", true)
         intent.putExtra("indice", indice)
         startActivity(intent)
     }

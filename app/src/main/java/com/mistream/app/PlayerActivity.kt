@@ -153,7 +153,8 @@ class PlayerActivity : Activity() {
         itemTitulo = intent.getStringExtra("item") ?: ""
         indiceEp = intent.getIntExtra("indice", 0)
         episodios = ModuloParser.episodiosDeJson(
-            intent.getStringExtra("episodios") ?: "[]"
+            if (intent.getBooleanExtra("episodios_mem", false)) EpisodiosHolder.json
+            else intent.getStringExtra("episodios") ?: "[]"
         )
         if (episodios.isEmpty() || indiceEp !in episodios.indices) {
             Toast.makeText(this, "Sin episodios", Toast.LENGTH_LONG).show()
