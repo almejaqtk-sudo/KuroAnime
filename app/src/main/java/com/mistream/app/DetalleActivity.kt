@@ -889,6 +889,7 @@ class DetalleActivity : Activity() {
         titulo + " - " + (episodios.getOrNull(indice)?.titulo ?: "")
 
     private fun abrirReproductor(indice: Int) {
+        CrashLog.paso(applicationContext, "Detalle.abrirReproductor indice=$indice")
         val intent = Intent(this, PlayerActivity::class.java)
         intent.putExtra("item", titulo)
         intent.putExtra("episodios", episodiosJson)

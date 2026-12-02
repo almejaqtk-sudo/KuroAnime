@@ -1044,9 +1044,21 @@ class PlayerActivity : Activity() {
         player?.pause()
     }
 
+    // Diagnóstico: avisa QUIÉN cerró el reproductor (se ve como un aviso al volver atrás)
+    override fun finish() {
+        try {
+            val quien = Throwable().stackTrace.drop(1).take(5)
+                .joinToString(" < ") { it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber }
+            CrashLog.paso(applicationContext, "Player.finish() <- $quien")
+            Toast.makeText(applicationContext, "Reproductor cerrado por: $quien", Toast.LENGTH_LONG).show()
+        } catch (_: Throwable) {
+        }
+        super.finish()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
-        if (isFinishing) CrashLog.pasoLimpio(applicationContext)
+        CrashLog.paso(applicationContext, "Player.onDestroy finishing=$isFinishing")
         player?.release()
         player = null
         web?.let {
