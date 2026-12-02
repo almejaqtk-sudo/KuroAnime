@@ -27,7 +27,6 @@ class ModulosActivity : Activity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var barraTabs: LinearLayout
     private lateinit var listaCont: LinearLayout
-    private lateinit var campo: EditText
     private var categoriaSel = 0
 
     private val teal = Color.parseColor("#5EDDC8")
@@ -124,26 +123,6 @@ Reglas: el "tipo" del servidor puede ser mp4, hls o dash. Puedes añadir "header
         tInstalar.setPadding(dp(2), dp(24), 0, dp(10))
         raiz.addView(tInstalar)
 
-        campo = EditText(this)
-        campo.hint = "Pega aquí el código del módulo o una URL"
-        campo.setHintTextColor(Ui.GRIS)
-        campo.setTextColor(Color.WHITE)
-        campo.typeface = Typeface.MONOSPACE
-        campo.textSize = 13f
-        campo.inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        campo.minLines = 6
-        campo.maxLines = 10
-        campo.gravity = Gravity.TOP or Gravity.START
-        campo.background = Ui.fondo(this, Ui.PILDORA, 14, Ui.BORDE)
-        campo.setPadding(dp(14), dp(12), dp(14), dp(12))
-        raiz.addView(campo)
-
-        val bInstalar = boton("Instalar código pegado", Ui.ROSA, Ui.FONDO)
-        bInstalar.setOnClickListener { instalar(campo.text.toString()) }
-        raiz.addView(bInstalar, lpBoton())
-
         val bArchivo = boton("Instalar desde archivo", chip, Color.WHITE)
         bArchivo.setOnClickListener {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -201,7 +180,6 @@ Reglas: el "tipo" del servidor puede ser mp4, hls o dash. Puedes añadir "header
                 val nombre = Repositorio.instalarTexto(prefs, texto, null)
                 val seccion = Repositorio.leerInstalados(prefs).lastOrNull { it.nombre == nombre }?.categoria ?: ""
                 runOnUiThread {
-                    campo.setText("")
                     val idx = Repositorio.CATEGORIAS.indexOf(seccion)
                     if (idx >= 0) categoriaSel = idx
                     refrescar()
