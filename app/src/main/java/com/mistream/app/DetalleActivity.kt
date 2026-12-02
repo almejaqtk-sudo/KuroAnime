@@ -66,6 +66,8 @@ class DetalleActivity : Activity() {
     private var consultandoRelacionados = false
     // Si el módulo trae sus propios relacionados (con enlace), tienen prioridad sobre AniList
     private var relacionadosDelModulo: List<Relacionado> = emptyList()
+    // Otras temporadas de la misma saga encontradas buscando en el mismo módulo
+    private var sagaRelacionados: List<Relacionado> = emptyList()
 
     private val colorFila = Color.parseColor("#2B2840")
     private val colorFilaVisto = Color.parseColor("#1D1A2B")
@@ -499,13 +501,16 @@ class DetalleActivity : Activity() {
         consultandoRelacionados = true
         Thread {
             try {
-                val relaciones = consultarAniList(titulo)
+                val saga = try { Repositorio.buscarSaga(fuenteItem, titulo) } catch (_: Exception) { emptyList() }
+                val relaciones = try { consultarAniList(titulo) } catch (_: Exception) { emptyList() }
                 runOnUiThread {
                     consultandoRelacionados = false
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (relacionadosDelModulo.isNotEmpty()) return@runOnUiThread
+                    sagaRelacionados = saga
                     val existentes = Repositorio.buscarItem(titulo, portada)?.relacionados.orEmpty()
-                    val combinados = (existentes + relaciones).distinctBy { it.titulo.trim().lowercase() }
+                    val base = if (relacionadosDelModulo.isNotEmpty()) relacionadosDelModulo else (existentes + relaciones)
+                    // Las temporadas del propio módulo van primero (se abren directo, con su enlace)
+                    val combinados = (saga + base).distinctBy { it.titulo.trim().lowercase() }
                     if (combinados.isNotEmpty()) bloqueRelacionados?.let {
                         mostrarFilasRelacionadas(it, combinados)
                     }
@@ -737,7 +742,8 @@ class DetalleActivity : Activity() {
                 runOnUiThread {
                     if (relsModulo.isNotEmpty()) {
                         relacionadosDelModulo = relsModulo
-                        bloqueRelacionados?.let { mostrarFilasRelacionadas(it, relsModulo) }
+                        val todos = (sagaRelacionados + relsModulo).distinctBy { it.titulo.trim().lowercase() }
+                        bloqueRelacionados?.let { mostrarFilasRelacionadas(it, todos) }
                     }
                     episodios = eps
                     episodiosJson = ModuloParser.episodiosAJson(eps)

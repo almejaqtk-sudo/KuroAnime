@@ -116,6 +116,88 @@ object Repositorio {
         return parcial
     }
 
+    // ---- Temporadas / partes de la misma saga dentro de UN módulo (para "Relacionados") ----
+
+    private val ROMANOS = mapOf("ii" to 2, "iii" to 3, "iv" to 4, "v" to 5, "vi" to 6, "vii" to 7, "viii" to 8, "ix" to 9, "x" to 10)
+
+    /** "da wang rao ming 2" -> "da wang rao ming" (quita temporada/parte/romano/número final). */
+    private fun baseSaga(normalizado: String): String {
+        var t = normalizado
+        val patrones = listOf(
+            Regex("\\s(?:season|temporada|temp|s)\\s*\\d{1,2}$"),
+            Regex("\\s\\d{1,2}(?:st|nd|rd|th)\\s+season$"),
+            Regex("\\s(?:part|parte|cour)\\s*\\d{1,2}$"),
+            Regex("\\s(?:ii|iii|iv|v|vi|vii|viii|ix|x)$"),
+            Regex("\\s\\d{1,2}$")
+        )
+        var cambio = true
+        while (cambio) {
+            cambio = false
+            for (r in patrones) {
+                val n2 = r.replace(t, "")
+                if (n2 != t && n2.length >= 3) { t = n2; cambio = true }
+            }
+        }
+        return t.trim()
+    }
+
+    private fun numeroSaga(resto: String): Int {
+        if (resto.isEmpty()) return 1
+        Regex("(\\d{1,2})").find(resto)?.let { return it.groupValues[1].toInt() }
+        resto.split(" ").forEach { w -> ROMANOS[w]?.let { return it } }
+        return when {
+            Regex("movie|pelicula|film").containsMatchIn(resto) -> 500
+            else -> 900
+        }
+    }
+
+    private fun etiquetaSaga(resto: String): String = when {
+        resto.isEmpty() -> "Temporada 1"
+        Regex("movie|pelicula|film").containsMatchIn(resto) -> "Película"
+        Regex("\\bova\\b|\\boad\\b").containsMatchIn(resto) -> "OVA"
+        Regex("special|especial").containsMatchIn(resto) -> "Especial"
+        numeroSaga(resto) < 100 -> "Temporada " + numeroSaga(resto)
+        else -> "Relacionado"
+    }
+
+    /**
+     * Busca en el MISMO módulo las demás temporadas/partes de la saga de [titulo].
+     * Sirve para cualquier módulo, sin que cada uno tenga que declarar sus relacionados.
+     * Debe llamarse desde un hilo secundario (hace peticiones de red).
+     */
+    fun buscarSaga(fuente: String, titulo: String): List<Relacionado> {
+        if (fuente.isBlank()) return emptyList()
+        val actual = normalizarTitulo(titulo)
+        val base = baseSaga(actual)
+        if (base.length < 4) return emptyList()
+        val palabras = base.split(" ")
+        val consultas = linkedSetOf(base)
+        if (palabras.size > 3) consultas.add(palabras.take(3).joinToString(" "))
+        if (palabras.size > 2) consultas.add(palabras.take(2).joinToString(" "))
+
+        val salida = LinkedHashMap<String, Item>()
+        for (c in consultas) {
+            val encontrados = try { buscarUnaFuente(fuente.trim(), c) } catch (_: Exception) { continue }
+            for (item in encontrados) {
+                val nt = normalizarTitulo(item.titulo)
+                if (nt == actual) continue
+                if (nt == base || nt.startsWith("$base ")) salida.putIfAbsent(nt, item)
+            }
+            if (salida.size >= 2) break
+        }
+        return salida.entries
+            .sortedBy { numeroSaga(it.key.removePrefix(base).trim()) }
+            .map { (nt, item) ->
+                Relacionado(
+                    titulo = item.titulo,
+                    relacion = etiquetaSaga(nt.removePrefix(base).trim()),
+                    portada = item.portada,
+                    id = item.id,
+                    fuente = item.fuente.ifBlank { fuente.trim() }
+                )
+            }
+    }
+
     private fun buscarUnaFuente(fuente: String, consulta: String): List<Item> {
         val texto = if (fuente.trimStart().startsWith("http", true)) {
             val conexion = URL(fuente.trim()).openConnection() as java.net.HttpURLConnection
