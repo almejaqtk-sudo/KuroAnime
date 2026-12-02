@@ -7,6 +7,7 @@ class KuroApp : Application() {
     override fun onCreate() {
         super.onCreate()
         contexto = applicationContext
+        CrashLog.instalar(applicationContext)
         // Arranca el motor de módulos en segundo plano para que el primer módulo no espere
         val prefs = getSharedPreferences("mistream", MODE_PRIVATE)
         Thread {

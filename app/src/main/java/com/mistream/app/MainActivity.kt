@@ -113,6 +113,7 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("mistream", MODE_PRIVATE)
         Repositorio.asegurarIntegrado(prefs)
         Catalogo.actualizarInstalados(prefs)
+        window.decorView.post { CrashLog.mostrarSiHay(this) }
 
         val raiz = LinearLayout(this)
         raiz.orientation = LinearLayout.VERTICAL
