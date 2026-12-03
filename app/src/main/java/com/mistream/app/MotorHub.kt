@@ -208,14 +208,21 @@ object MotorHub {
         } catch (e: Exception) {
             // sin filtros del módulo: la app usa lo que traen los títulos cargados
         }
-        return Modulo(nombre, items, codigo, filtros, iconoDe(inf), inf.optString("version", ""))
+        return Modulo(nombre, items, codigo, filtros, iconoDe(inf, codigo), inf.optString("version", ""))
     }
 
-    // Imagen del módulo: la que él declare o el favicon de su página
-    private fun iconoDe(inf: JSONObject): String {
+    // Imagen del módulo: la que él declare o el favicon de su página.
+    // Si el módulo no declara baseUrl, se busca la URL de su sitio dentro del propio código
+    // (const BASE_URL = '...' o la primera URL https) para que ningún módulo se quede sin imagen.
+    private fun iconoDe(inf: JSONObject, codigo: String = ""): String {
         val icon = inf.optString("icon", "")
         if (icon.startsWith("http")) return icon
-        val base = inf.optString("baseUrl", "")
+        var base = inf.optString("baseUrl", "")
+        if (base.isEmpty() && codigo.isNotEmpty()) {
+            val m = Regex("""BASE_URL\s*=\s*['"`](https?://[^'"`\s]+)['"`]""").find(codigo)
+                ?: Regex("""['"`](https?://(?!www\.w3\.org)[a-z0-9.-]+\.[a-z]{2,}[^'"`\s]*)['"`]""", RegexOption.IGNORE_CASE).find(codigo)
+            base = m?.groupValues?.get(1).orEmpty()
+        }
         val host = try { URL(base).host } catch (e: Exception) { "" }
         return if (host.isEmpty()) "" else "https://www.google.com/s2/favicons?domain=$host&sz=128"
     }
