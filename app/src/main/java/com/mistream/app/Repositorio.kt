@@ -122,66 +122,103 @@ object Repositorio {
     // Palabras de versión/idioma que no forman parte del nombre de la saga ("Ajin Latino", "Ajin Sub")
     private val PALABRAS_IDIOMA = setOf("latino", "castellano", "espanol", "sub", "subtitulado", "dual", "audio", "hd", "completo")
 
-    /** clave = nombre de la saga sin número/idioma; orden y etiqueta = qué entrada es (Temporada N, Película...). */
-    private data class InfoSaga(val clave: String, val orden: Int, val etiqueta: String)
+    /**
+     * clave = nombre de la saga (sin número, idioma ni subtítulo); orden/etiqueta = qué entrada es;
+     * completa = título sin palabras de idioma (para no repetir "Latino" y "Castellano"); idioma = versión.
+     */
+    private data class InfoSaga(
+        val clave: String,
+        val orden: Int,
+        val etiqueta: String,
+        val completa: String,
+        val idioma: String
+    )
 
-    /** "ajin 2 latino" -> clave "ajin", Temporada 2. Entiende número, romano, "2nd season", "season 2", "temporada 2". */
-    private fun infoSaga(normalizado: String): InfoSaga {
-        val t = normalizado.split(" ").filter { it.isNotEmpty() }
+    /**
+     * "Ajin 2 Latino" -> clave "ajin", Temporada 2.
+     * "Mahoutsukai no Yome S2 Latino" -> clave "mahoutsukai no yome", Temporada 2.
+     * "Mahoutsukai no Yome: Nishi no Shounen..." -> clave "mahoutsukai no yome", Relacionado (el subtítulo no entra en la clave).
+     */
+    private fun infoSaga(tituloOriginal: String): InfoSaga {
+        val completoNorm = normalizarTitulo(tituloOriginal)
+        // Parte principal: lo anterior a ":" o " - " (el resto es subtítulo)
+        val principal = tituloOriginal.split(Regex(":|\\s[-–—]\\s"), limit = 2)[0]
+        val principalNorm = normalizarTitulo(principal)
+        val nPrincipal = if (principalNorm.length >= 3) principalNorm.split(" ").size else Int.MAX_VALUE
+
+        val t = completoNorm.split(" ").filter { it.isNotEmpty() }
         val soloNumero = Regex("\\d{1,2}")
+        val temporadaS = Regex("s\\d{1,2}")
         val ordinal = Regex("\\d{1,2}(?:st|nd|rd|th)")
         var numero = 0
         var tipo = ""
+        var idioma = ""
         val claves = ArrayList<String>()
+        val todas = ArrayList<String>()
         var i = 0
         while (i < t.size) {
             val w = t[i]
             val sig = t.getOrNull(i + 1) ?: ""
             when {
-                w in PALABRAS_IDIOMA -> i++
+                w in PALABRAS_IDIOMA -> {
+                    if (w == "latino" || w == "castellano") idioma = w
+                    i++
+                }
                 w in setOf("season", "temporada", "temp", "parte", "part", "cour") && sig.matches(soloNumero) -> {
                     if (numero == 0) numero = sig.toInt()
+                    todas.add(w); todas.add(sig)
                     i += 2
                 }
                 w.matches(ordinal) && sig == "season" -> {
                     if (numero == 0) numero = w.filter { it.isDigit() }.toInt()
+                    todas.add(w); todas.add(sig)
                     i += 2
+                }
+                i > 0 && w.matches(temporadaS) -> {
+                    if (numero == 0) numero = w.drop(1).toInt()
+                    todas.add(w)
+                    i++
                 }
                 i > 0 && w.matches(soloNumero) -> {
                     if (numero == 0) numero = w.toInt()
+                    todas.add(w)
                     i++
                 }
                 i > 0 && ROMANOS.containsKey(w) && (i == t.size - 1 || t[i + 1] in PALABRAS_IDIOMA) -> {
                     if (numero == 0) numero = ROMANOS[w] ?: 0
+                    todas.add(w)
                     i++
                 }
                 else -> {
                     if (w == "movie" || w == "pelicula" || w == "film") tipo = "Película"
                     else if (w == "ova" || w == "oad") tipo = "OVA"
                     else if (w == "special" || w == "especial") tipo = "Especial"
-                    claves.add(w)
+                    if (i < nPrincipal) claves.add(w)
+                    todas.add(w)
                     i++
                 }
             }
         }
-        val n = if (numero == 0) 1 else numero
-        return when (tipo) {
-            "Película" -> InfoSaga(claves.joinToString(" "), 500, "Película")
-            "OVA" -> InfoSaga(claves.joinToString(" "), 600, "OVA")
-            "Especial" -> InfoSaga(claves.joinToString(" "), 700, "Especial")
-            else -> InfoSaga(claves.joinToString(" "), n, "Temporada $n")
+        val completa = todas.joinToString(" ")
+        val clave = claves.joinToString(" ")
+        val conSubtitulo = nPrincipal < t.size
+        return when {
+            tipo == "Película" -> InfoSaga(clave, 500, "Película", completa, idioma)
+            tipo == "OVA" -> InfoSaga(clave, 600, "OVA", completa, idioma)
+            tipo == "Especial" -> InfoSaga(clave, 700, "Especial", completa, idioma)
+            numero == 0 && conSubtitulo -> InfoSaga(clave, 800, "Relacionado", completa, idioma)
+            else -> {
+                val n = if (numero == 0) 1 else numero
+                InfoSaga(clave, n, "Temporada $n", completa, idioma)
+            }
         }
     }
 
-    /**
-     * Busca en el MISMO módulo las demás temporadas/partes de la saga de [titulo].
-     * Sirve para cualquier módulo, sin que cada uno tenga que declarar sus relacionados.
-     * Debe llamarse desde un hilo secundario (hace peticiones de red).
-     */
-    fun buscarSaga(fuente: String, titulo: String): List<Relacionado> {
+    /** Entradas de la misma saga que [titulo] dentro de UNA fuente (sin repetir versiones de idioma). */
+    private fun sagaDeFuente(fuente: String, titulo: String): List<Pair<Item, InfoSaga>> {
         if (fuente.isBlank()) return emptyList()
         val actual = normalizarTitulo(titulo)
-        val yo = infoSaga(actual)
+        val yo = infoSaga(titulo)
         val base = yo.clave
         if (base.length < 4) return emptyList()
         val palabras = base.split(" ")
@@ -193,27 +230,74 @@ object Repositorio {
         for (c in consultas) {
             val encontrados = try { buscarUnaFuente(fuente.trim(), c) } catch (_: Exception) { continue }
             for (item in encontrados) {
-                val nt = normalizarTitulo(item.titulo)
-                if (nt == actual) continue
-                val info = infoSaga(nt)
+                if (normalizarTitulo(item.titulo) == actual) continue
+                val info = infoSaga(item.titulo)
                 if (info.clave != base && !info.clave.startsWith("$base ")) continue
                 // Misma temporada en otra versión (por ejemplo "Ajin" y "Ajin Latino"): no es otra temporada
-                if (info.etiqueta == yo.etiqueta) continue
-                salida.putIfAbsent(info.etiqueta, item to info)
+                if (info.etiqueta == yo.etiqueta && info.etiqueta.startsWith("Temporada")) continue
+                val previo = salida[info.completa]
+                // Si hay varias versiones del mismo título, se prefiere la del mismo idioma que la ficha actual
+                if (previo == null || (info.idioma == yo.idioma && previo.second.idioma != yo.idioma)) {
+                    salida[info.completa] = item to info
+                }
             }
             if (salida.size >= 2) break
         }
-        return salida.values
-            .sortedBy { it.second.orden }
-            .map { (item, info) ->
-                Relacionado(
-                    titulo = item.titulo,
-                    relacion = info.etiqueta,
-                    portada = item.portada,
-                    id = item.id,
-                    fuente = item.fuente.ifBlank { fuente.trim() }
+        return salida.values.sortedWith(compareBy<Pair<Item, InfoSaga>>({ it.second.orden }, { it.first.titulo })).toList()
+    }
+
+    /**
+     * Temporadas/partes de la misma saga dentro del MISMO módulo (para "Relacionados").
+     * Sirve para cualquier módulo sin que cada uno declare sus relacionados.
+     * Debe llamarse desde un hilo secundario (hace peticiones de red).
+     */
+    fun buscarSaga(fuente: String, titulo: String): List<Relacionado> =
+        sagaDeFuente(fuente, titulo).map { (item, info) ->
+            Relacionado(
+                titulo = item.titulo,
+                relacion = info.etiqueta,
+                portada = item.portada,
+                id = item.id,
+                fuente = item.fuente.ifBlank { fuente.trim() }
+            )
+        }
+
+    /**
+     * Lo mismo, pero en los DEMÁS módulos instalados y activos. Solo devuelve lo que el módulo
+     * actual no tiene (otras temporadas), marcado con el nombre del módulo donde se encontró.
+     */
+    fun buscarSagaOtrosModulos(
+        prefs: SharedPreferences,
+        fuenteActual: String,
+        titulo: String,
+        yaEncontrados: List<Relacionado>
+    ): List<Relacionado> {
+        val yo = infoSaga(titulo)
+        val vistos = HashSet<String>()
+        vistos.add(yo.etiqueta)
+        yaEncontrados.forEach { vistos.add(it.relacion); vistos.add(normalizarTitulo(it.titulo)) }
+        val salida = ArrayList<Relacionado>()
+        val modulos = try { leerInstalados(prefs).filter { it.activo && it.valor.trim() != fuenteActual.trim() } } catch (_: Exception) { emptyList() }
+        for (m in modulos.take(8)) {
+            val encontrados = try { sagaDeFuente(m.valor, titulo) } catch (_: Exception) { continue }
+            for ((item, info) in encontrados) {
+                val etiquetaUnica = info.etiqueta != "Relacionado"
+                if (etiquetaUnica && info.etiqueta in vistos) continue
+                if (normalizarTitulo(item.titulo) in vistos) continue
+                vistos.add(normalizarTitulo(item.titulo))
+                if (etiquetaUnica) vistos.add(info.etiqueta)
+                salida.add(
+                    Relacionado(
+                        titulo = item.titulo,
+                        relacion = info.etiqueta + " · " + m.nombre,
+                        portada = item.portada,
+                        id = item.id,
+                        fuente = item.fuente.ifBlank { m.valor.trim() }
+                    )
                 )
             }
+        }
+        return salida
     }
 
     private fun buscarUnaFuente(fuente: String, consulta: String): List<Item> {

@@ -501,24 +501,38 @@ class DetalleActivity : Activity() {
         consultandoRelacionados = true
         Thread {
             try {
+                // Fase 1: este módulo + AniList
                 val saga = try { Repositorio.buscarSaga(fuenteItem, titulo) } catch (_: Exception) { emptyList() }
                 val relaciones = try { consultarAniList(titulo) } catch (_: Exception) { emptyList() }
                 runOnUiThread {
                     consultandoRelacionados = false
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     sagaRelacionados = saga
-                    val existentes = Repositorio.buscarItem(titulo, portada)?.relacionados.orEmpty()
-                    val base = if (relacionadosDelModulo.isNotEmpty()) relacionadosDelModulo else (existentes + relaciones)
-                    // Las temporadas del propio módulo van primero (se abren directo, con su enlace)
-                    val combinados = (saga + base).distinctBy { it.titulo.trim().lowercase() }
-                    if (combinados.isNotEmpty()) bloqueRelacionados?.let {
-                        mostrarFilasRelacionadas(it, combinados)
-                    }
+                    mostrarRelacionadosCombinados(relaciones)
+                }
+                // Fase 2: el resto de módulos instalados (solo lo que este módulo no tiene)
+                val otras = try {
+                    Repositorio.buscarSagaOtrosModulos(prefs, fuenteItem, titulo, saga)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (otras.isNotEmpty()) runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    sagaRelacionados = saga + otras
+                    mostrarRelacionadosCombinados(relaciones)
                 }
             } catch (_: Exception) {
                 runOnUiThread { consultandoRelacionados = false }
             }
         }.start()
+    }
+
+    // Las temporadas encontradas por la app van primero (se abren directo, con su enlace)
+    private fun mostrarRelacionadosCombinados(relacionesAniList: List<Relacionado>) {
+        val existentes = Repositorio.buscarItem(titulo, portada)?.relacionados.orEmpty()
+        val base = if (relacionadosDelModulo.isNotEmpty()) relacionadosDelModulo else (existentes + relacionesAniList)
+        val combinados = (sagaRelacionados + base).distinctBy { it.titulo.trim().lowercase() }
+        if (combinados.isNotEmpty()) bloqueRelacionados?.let { mostrarFilasRelacionadas(it, combinados) }
     }
 
     // AniList entrega en una sola consulta el anime y las portadas/tipos de todas sus relaciones.
