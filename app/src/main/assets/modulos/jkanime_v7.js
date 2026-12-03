@@ -736,6 +736,7 @@ return {
   id: 'jkanime',
   name: 'JKAnime',
   version: 7,
+  baseUrl: BASE_URL,
 
   filters: FILTERS,
 

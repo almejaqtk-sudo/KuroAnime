@@ -629,6 +629,7 @@ return {
   id: 'pelisflix1',
   name: 'PelisFlix',
   version: 3,
+  baseUrl: BASE_URL,
 
   async getFilters() {
     if (!genresCache) {

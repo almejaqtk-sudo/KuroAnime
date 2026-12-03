@@ -317,6 +317,7 @@ return {
   id: 'latanime',
   name: 'LatAnime',
   version: 2,
+  baseUrl: BASE_URL,
 
   filters: FILTERS,
 
