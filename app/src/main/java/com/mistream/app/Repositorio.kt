@@ -119,45 +119,58 @@ object Repositorio {
     // ---- Temporadas / partes de la misma saga dentro de UN módulo (para "Relacionados") ----
 
     private val ROMANOS = mapOf("ii" to 2, "iii" to 3, "iv" to 4, "v" to 5, "vi" to 6, "vii" to 7, "viii" to 8, "ix" to 9, "x" to 10)
+    // Palabras de versión/idioma que no forman parte del nombre de la saga ("Ajin Latino", "Ajin Sub")
+    private val PALABRAS_IDIOMA = setOf("latino", "castellano", "espanol", "sub", "subtitulado", "dual", "audio", "hd", "completo")
 
-    /** "da wang rao ming 2" -> "da wang rao ming" (quita temporada/parte/romano/número final). */
-    private fun baseSaga(normalizado: String): String {
-        var t = normalizado
-        val patrones = listOf(
-            Regex("\\s(?:season|temporada|temp|s)\\s*\\d{1,2}$"),
-            Regex("\\s\\d{1,2}(?:st|nd|rd|th)\\s+season$"),
-            Regex("\\s(?:part|parte|cour)\\s*\\d{1,2}$"),
-            Regex("\\s(?:ii|iii|iv|v|vi|vii|viii|ix|x)$"),
-            Regex("\\s\\d{1,2}$")
-        )
-        var cambio = true
-        while (cambio) {
-            cambio = false
-            for (r in patrones) {
-                val n2 = r.replace(t, "")
-                if (n2 != t && n2.length >= 3) { t = n2; cambio = true }
+    /** clave = nombre de la saga sin número/idioma; orden y etiqueta = qué entrada es (Temporada N, Película...). */
+    private data class InfoSaga(val clave: String, val orden: Int, val etiqueta: String)
+
+    /** "ajin 2 latino" -> clave "ajin", Temporada 2. Entiende número, romano, "2nd season", "season 2", "temporada 2". */
+    private fun infoSaga(normalizado: String): InfoSaga {
+        val t = normalizado.split(" ").filter { it.isNotEmpty() }
+        val soloNumero = Regex("\\d{1,2}")
+        val ordinal = Regex("\\d{1,2}(?:st|nd|rd|th)")
+        var numero = 0
+        var tipo = ""
+        val claves = ArrayList<String>()
+        var i = 0
+        while (i < t.size) {
+            val w = t[i]
+            val sig = t.getOrNull(i + 1) ?: ""
+            when {
+                w in PALABRAS_IDIOMA -> i++
+                w in setOf("season", "temporada", "temp", "parte", "part", "cour") && sig.matches(soloNumero) -> {
+                    if (numero == 0) numero = sig.toInt()
+                    i += 2
+                }
+                w.matches(ordinal) && sig == "season" -> {
+                    if (numero == 0) numero = w.filter { it.isDigit() }.toInt()
+                    i += 2
+                }
+                i > 0 && w.matches(soloNumero) -> {
+                    if (numero == 0) numero = w.toInt()
+                    i++
+                }
+                i > 0 && ROMANOS.containsKey(w) && (i == t.size - 1 || t[i + 1] in PALABRAS_IDIOMA) -> {
+                    if (numero == 0) numero = ROMANOS[w] ?: 0
+                    i++
+                }
+                else -> {
+                    if (w == "movie" || w == "pelicula" || w == "film") tipo = "Película"
+                    else if (w == "ova" || w == "oad") tipo = "OVA"
+                    else if (w == "special" || w == "especial") tipo = "Especial"
+                    claves.add(w)
+                    i++
+                }
             }
         }
-        return t.trim()
-    }
-
-    private fun numeroSaga(resto: String): Int {
-        if (resto.isEmpty()) return 1
-        Regex("(\\d{1,2})").find(resto)?.let { return it.groupValues[1].toInt() }
-        resto.split(" ").forEach { w -> ROMANOS[w]?.let { return it } }
-        return when {
-            Regex("movie|pelicula|film").containsMatchIn(resto) -> 500
-            else -> 900
+        val n = if (numero == 0) 1 else numero
+        return when (tipo) {
+            "Película" -> InfoSaga(claves.joinToString(" "), 500, "Película")
+            "OVA" -> InfoSaga(claves.joinToString(" "), 600, "OVA")
+            "Especial" -> InfoSaga(claves.joinToString(" "), 700, "Especial")
+            else -> InfoSaga(claves.joinToString(" "), n, "Temporada $n")
         }
-    }
-
-    private fun etiquetaSaga(resto: String): String = when {
-        resto.isEmpty() -> "Temporada 1"
-        Regex("movie|pelicula|film").containsMatchIn(resto) -> "Película"
-        Regex("\\bova\\b|\\boad\\b").containsMatchIn(resto) -> "OVA"
-        Regex("special|especial").containsMatchIn(resto) -> "Especial"
-        numeroSaga(resto) < 100 -> "Temporada " + numeroSaga(resto)
-        else -> "Relacionado"
     }
 
     /**
@@ -168,29 +181,34 @@ object Repositorio {
     fun buscarSaga(fuente: String, titulo: String): List<Relacionado> {
         if (fuente.isBlank()) return emptyList()
         val actual = normalizarTitulo(titulo)
-        val base = baseSaga(actual)
+        val yo = infoSaga(actual)
+        val base = yo.clave
         if (base.length < 4) return emptyList()
         val palabras = base.split(" ")
         val consultas = linkedSetOf(base)
         if (palabras.size > 3) consultas.add(palabras.take(3).joinToString(" "))
         if (palabras.size > 2) consultas.add(palabras.take(2).joinToString(" "))
 
-        val salida = LinkedHashMap<String, Item>()
+        val salida = LinkedHashMap<String, Pair<Item, InfoSaga>>()
         for (c in consultas) {
             val encontrados = try { buscarUnaFuente(fuente.trim(), c) } catch (_: Exception) { continue }
             for (item in encontrados) {
                 val nt = normalizarTitulo(item.titulo)
                 if (nt == actual) continue
-                if (nt == base || nt.startsWith("$base ")) salida.putIfAbsent(nt, item)
+                val info = infoSaga(nt)
+                if (info.clave != base && !info.clave.startsWith("$base ")) continue
+                // Misma temporada en otra versión (por ejemplo "Ajin" y "Ajin Latino"): no es otra temporada
+                if (info.etiqueta == yo.etiqueta) continue
+                salida.putIfAbsent(info.etiqueta, item to info)
             }
             if (salida.size >= 2) break
         }
-        return salida.entries
-            .sortedBy { numeroSaga(it.key.removePrefix(base).trim()) }
-            .map { (nt, item) ->
+        return salida.values
+            .sortedBy { it.second.orden }
+            .map { (item, info) ->
                 Relacionado(
                     titulo = item.titulo,
-                    relacion = etiquetaSaga(nt.removePrefix(base).trim()),
+                    relacion = info.etiqueta,
                     portada = item.portada,
                     id = item.id,
                     fuente = item.fuente.ifBlank { fuente.trim() }
