@@ -104,6 +104,7 @@ class PlayerActivity : Activity() {
     // Primer video directo (.m3u8 / .mp4) que pidió la página web; se puede mandar al reproductor nativo
     @Volatile private var directoDetectado: ServerLink? = null
     private lateinit var bNativo: TextView
+    private lateinit var bOmitir: TextView
     private var vistaCompleta: View? = null
     private var callbackCompleta: WebChromeClient.CustomViewCallback? = null
 
@@ -219,6 +220,16 @@ class PlayerActivity : Activity() {
         lpBarra.gravity = Gravity.TOP or Gravity.END
         lpBarra.setMargins(0, dp(12), dp(16), 0)
         raiz.addView(barra, lpBarra)
+
+        // Omitir opening: debajo de los botones de arriba (adelanta 90 segundos)
+        bOmitir = pill("Omitir opening") { omitirOpening() }
+        val lpOmitir = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        )
+        lpOmitir.gravity = Gravity.TOP or Gravity.END
+        lpOmitir.setMargins(0, dp(62), dp(16), 0)
+        raiz.addView(bOmitir, lpOmitir)
 
         // Retroceder / adelantar 10 segundos (a los lados del centro de la pantalla)
         bRetro = botonSalto("↺ 10") { saltar(-10000) }
@@ -339,6 +350,36 @@ class PlayerActivity : Activity() {
         vistaExo.showController()
     }
 
+    // Adelanta 90 segundos (lo que suele durar un opening)
+    private fun omitirOpening() {
+        val salto = 90000L
+        if (modoWeb) {
+            val w = web ?: return
+            // Primero se intenta mover el <video> de la página; si el reproductor está dentro de un
+            // iframe no se puede, y entonces se manda la flecha derecha 9 veces (≈ 90 s a 10 s por toque)
+            w.evaluateJavascript(
+                "(function(){var v=document.querySelector('video');" +
+                    "if(v&&isFinite(v.duration)){v.currentTime=Math.min(v.currentTime+90,v.duration-1);return 1}return 0})()"
+            ) { r ->
+                if (r != "1") {
+                    w.requestFocus()
+                    repeat(9) {
+                        w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
+                        w.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT))
+                    }
+                }
+            }
+            mostrarBarraWeb()
+            return
+        }
+        val exo = player ?: return
+        val dur = exo.duration
+        var destino = exo.currentPosition + salto
+        if (dur > 0 && destino > dur - 1000) destino = dur - 1000
+        exo.seekTo(destino)
+        vistaExo.showController()
+    }
+
     private fun haySiguiente() = indiceEp < episodios.size - 1
 
     private fun clave() = Progreso.clavePos(itemTitulo, episodios[indiceEp].titulo)
@@ -348,6 +389,7 @@ class PlayerActivity : Activity() {
         val mostrar = if (modoWeb) barraWebVisible else controlesVisibles
         val v = if (mostrar) View.VISIBLE else View.GONE
         barra.visibility = v
+        bOmitir.visibility = v
         bAtras.visibility = v
         // Los ±10 s solo en el reproductor web: el nativo (ExoPlayer) ya trae los suyos
         val vSalto = if (mostrar && modoWeb && listaServidores.isNotEmpty()) View.VISIBLE else View.GONE
