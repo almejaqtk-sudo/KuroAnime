@@ -49,10 +49,24 @@ object Favoritos {
         try { org.json.JSONObject(prefs.getString("favoritos_carpetas", "{}") ?: "{}") }
         catch (_: Exception) { org.json.JSONObject() }
 
+    // Orden de las carpetas: primero el orden guardado por el usuario; las nuevas o sin orden van al final, alfabéticas.
     fun nombresCarpetas(prefs: SharedPreferences): List<String> {
-        val o = leerCarpetas(prefs); val out = mutableListOf<String>()
-        val it = o.keys(); while (it.hasNext()) out.add(it.next())
-        return out.sorted()
+        val o = leerCarpetas(prefs); val existentes = mutableListOf<String>()
+        val claves = o.keys(); while (claves.hasNext()) existentes.add(claves.next())
+        val orden = try { JSONArray(prefs.getString("favoritos_orden_carpetas", "[]") ?: "[]") }
+        catch (_: Exception) { JSONArray() }
+        val out = mutableListOf<String>()
+        for (i in 0 until orden.length()) {
+            val n = orden.optString(i)
+            if (n in existentes && n !in out) out.add(n)
+        }
+        existentes.sorted().forEach { if (it !in out) out.add(it) }
+        return out
+    }
+
+    fun guardarOrdenCarpetas(prefs: SharedPreferences, nombres: List<String>) {
+        val arr = JSONArray(); nombres.forEach { arr.put(it) }
+        prefs.edit().putString("favoritos_orden_carpetas", arr.toString()).apply()
     }
 
     fun crearCarpeta(prefs: SharedPreferences, nombre: String): Boolean {

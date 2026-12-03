@@ -2,6 +2,7 @@ package com.mistream.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
@@ -13,6 +14,7 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.view.DragEvent
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -1009,10 +1011,60 @@ class MainActivity : Activity() {
                 text = nombre; textSize = 16f; setTypeface(null, Typeface.BOLD)
                 setTextColor(if (carpetaFavoritos == real) Color.rgb(170, 195, 255) else Color.WHITE)
                 gravity = Gravity.CENTER; setPadding(dp(18), dp(18), dp(18), dp(18))
+                tag = real
                 setOnClickListener { carpetaFavoritos = real; actualizar() }
+                // Mantén pulsada una carpeta y arrástrala sobre otra para cambiarla de lugar
+                setOnLongClickListener { v ->
+                    v.alpha = 0.4f
+                    v.startDragAndDrop(ClipData.newPlainText("carpeta", real), View.DragShadowBuilder(v), real, 0)
+                    true
+                }
+                setOnDragListener { v, ev -> arrastreCarpeta(v, ev) }
             }
             tabsCarpetas.addView(tab, LinearLayout.LayoutParams(-2, dp(54)))
         }
+    }
+
+    private fun arrastreCarpeta(v: View, ev: DragEvent): Boolean {
+        val destino = v.tag as? String ?: return false
+        val origen = ev.localState as? String
+        when (ev.action) {
+            DragEvent.ACTION_DRAG_STARTED -> return origen != null
+            DragEvent.ACTION_DRAG_ENTERED -> {
+                if (origen != destino) v.setBackgroundColor(Color.argb(60, 170, 195, 255))
+                return true
+            }
+            DragEvent.ACTION_DRAG_EXITED -> { v.setBackgroundColor(Color.TRANSPARENT); return true }
+            DragEvent.ACTION_DRAG_LOCATION -> {
+                // Desplazamiento automático al acercarse a los bordes de la barra
+                val scroll = contenidoTabsCarpetas()
+                val x = v.left + ev.x - scroll.scrollX
+                val borde = dp(56)
+                if (x < borde) scroll.scrollBy(-dp(14), 0)
+                else if (x > scroll.width - borde) scroll.scrollBy(dp(14), 0)
+                return true
+            }
+            DragEvent.ACTION_DROP -> {
+                v.setBackgroundColor(Color.TRANSPARENT)
+                if (origen != null && origen != destino) {
+                    val lista = Favoritos.nombresCarpetas(prefs).toMutableList()
+                    val de = lista.indexOf(origen)
+                    val a = lista.indexOf(destino)
+                    if (de >= 0 && a >= 0) {
+                        lista.add(a, lista.removeAt(de))
+                        Favoritos.guardarOrdenCarpetas(prefs, lista)
+                    }
+                }
+                v.post { construirTabsCarpetas() }
+                return true
+            }
+            DragEvent.ACTION_DRAG_ENDED -> {
+                v.setBackgroundColor(Color.TRANSPARENT)
+                v.alpha = 1f
+                return true
+            }
+        }
+        return true
     }
 
     private fun mostrarMenuCopia(anchor: View) {
