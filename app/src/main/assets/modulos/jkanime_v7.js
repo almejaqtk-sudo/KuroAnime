@@ -1,5 +1,33 @@
 const BASE_URL = 'https://jkanime.net';
 
+/* ---------- Anti-429: JKAnime limita las peticiones rápidas ----------
+   Todas las peticiones del módulo pasan por getText(): van espaciadas (una cada ~400 ms)
+   y, si el sitio responde 429/503, se espera y se reintenta antes de rendirse. */
+const MIN_GAP_MS = 400;
+let nextSlot = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function getText(url, opt) {
+  let lastErr;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const slot = Math.max(Date.now(), nextSlot);
+    nextSlot = slot + MIN_GAP_MS;
+    if (slot > Date.now()) await sleep(slot - Date.now());
+    try {
+      return await api.text(url, opt);
+    } catch (e) {
+      lastErr = e;
+      const st = e && e.status;
+      if ((st === 429 || st === 503) && attempt < 4) {
+        await sleep(1500 * (attempt + 1)); // 1.5 s, 3 s, 4.5 s, 6 s
+        nextSlot = Math.max(nextSlot, Date.now() + MIN_GAP_MS);
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+
 /* ---------- FILTROS (los mismos que tiene la web en /directorio) ---------- */
 // /directorio?genero=accion&tipo=animes&estado=emision&fecha=2024&temporada=verano&p=2
 const FILTER_PARAM = {
@@ -408,7 +436,7 @@ async function tryDynamic(pageUrl, endpoints, params, page) {
   );
   for (const c of candidates) {
     try {
-      const text = await api.text(c, XHR_OPTS);
+      const text = await getText(c, XHR_OPTS);
       const items = parseAny(text, c);
       if (items.length > 0) return items;
     } catch (_) {}
@@ -596,7 +624,7 @@ function itemsFromScripts(htmlText, baseUrl) {
 
 // Lee una página de listado: primero el JSON de los scripts, después el HTML, luego rutas ajax
 async function loadListPage(u, params, page, allowDynamic) {
-  const text = await api.text(u);
+  const text = await getText(u);
   let list = itemsFromScripts(text, u);
   const doc = new DOMParser().parseFromString(text, 'text/html');
   if (list.length === 0) list = parseList(doc, u).map(fixCover);
@@ -684,7 +712,7 @@ async function episodesFromAjax(doc, htmlText, pageUrl) {
 
   const request = async (path, post) => {
     try {
-      const txt = await api.text(api.abs(path, BASE_URL), post
+      const txt = await getText(api.abs(path, BASE_URL), post
         ? {
             method: 'POST',
             headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
@@ -725,7 +753,7 @@ async function episodesFromAjax(doc, htmlText, pageUrl) {
 
 async function episodePageExists(url) {
   try {
-    const html = await api.text(url);
+    const html = await getText(url);
     return !!html && /video\s*\[\s*\d+\s*\]|var\s+servers|jkplayer|player_conte|<iframe/i.test(html);
   } catch (_) {
     return false;
@@ -735,7 +763,7 @@ async function episodePageExists(url) {
 return {
   id: 'jkanime',
   name: 'JKAnime',
-  version: 7,
+  version: 8,
   baseUrl: BASE_URL,
 
   filters: FILTERS,
@@ -842,7 +870,7 @@ return {
   async details(url) {
     // Si llega un episodio (/slug/3/) se abre la ficha (/slug/)
     const absUrl = api.abs(url, BASE_URL).replace(/^(https?:\/\/[^/]+\/[^/]+)\/\d+(?:\.\d+)?\/?$/, '$1/');
-    const htmlText = await api.text(absUrl);
+    const htmlText = await getText(absUrl);
     const doc = new DOMParser().parseFromString(htmlText, 'text/html');
 
     const title = pickText(doc, ['h1', '.anime__details__title h3', '.entry-title', '.title', 'header h1', 'main h1']);
@@ -905,8 +933,8 @@ return {
 
     // 3) Sin ninguna pista: se prueba /slug/1/, /slug/2/... hasta que deje de existir
     if (total === 0) {
-      for (let s0 = 1; s0 <= 600; s0 += 6) {
-        const nums = [0, 1, 2, 3, 4, 5].map((k) => s0 + k);
+      for (let s0 = 1; s0 <= 600; s0 += 3) {
+        const nums = [0, 1, 2].map((k) => s0 + k);
         const ok = await Promise.all(nums.map((n) => episodePageExists(`${base}/${n}/`)));
         let any = false;
         ok.forEach((v, k) => { if (v) { any = true; total = Math.max(total, nums[k]); } });
@@ -944,7 +972,7 @@ return {
 
   async videos(episodeUrl, ctx) {
     const absUrl = api.abs(episodeUrl, BASE_URL);
-    const html = await api.text(absUrl);
+    const html = await getText(absUrl);
     const doc = new DOMParser().parseFromString(html, 'text/html');
 
     const candidates = [];
