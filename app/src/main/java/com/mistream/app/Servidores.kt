@@ -445,6 +445,10 @@ object Servidores {
         Estado.DUDOSO
     }
 
+    // ¿Es un video directo (hls/mp4) que responde, es video de verdad y no un clip corto o un anuncio?
+    // Lo usa el sniffer web del reproductor antes de cambiar solo al reproductor nativo.
+    fun esDirectoValido(s: ServerLink): Boolean = evaluar(s) == Estado.BUENO
+
     // Mega no abre en la app (necesita su propio visor): se descarta siempre
     fun esMega(url: String, nombre: String = ""): Boolean =
         Regex("""(^|[/.])mega\.(nz|io|co\.nz)([/:?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url) ||

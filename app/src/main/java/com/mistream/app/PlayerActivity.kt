@@ -31,6 +31,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONTokener
+import java.util.concurrent.Executors
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.media3.common.MediaItem
@@ -135,6 +138,12 @@ class PlayerActivity : Activity() {
     private var hostWeb = ""
     // Primer video directo (.m3u8 / .mp4) que pidió la página web; se puede mandar al reproductor nativo
     @Volatile private var directoDetectado: ServerLink? = null
+    // Sniffer web: los enlaces candidatos se validan en segundo plano antes de aceptarlos
+    private val candidatosProbados = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val validador = Executors.newFixedThreadPool(2)
+    // Si el reproductor nativo falla con un enlace detectado, no se vuelve a cambiar solo en este servidor
+    private var nativoDesdeWeb = false
+    private var autoBloqueado = false
     private lateinit var bNativo: TextView
     private lateinit var bOmitir: TextView
     private var vistaCompleta: View? = null
@@ -300,6 +309,17 @@ class PlayerActivity : Activity() {
         exo.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 if (reintentarAuto(error)) return
+                if (nativoDesdeWeb && urlsWeb.isNotEmpty()) {
+                    nativoDesdeWeb = false
+                    autoBloqueado = true
+                    Toast.makeText(
+                        this@PlayerActivity,
+                        "El reproductor nativo falló: volviendo al servidor web",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    mostrarWeb(urlsWeb, desdeFallo = true)
+                    return
+                }
                 val nombre = servidores.getOrNull(indiceServ)?.nombre ?: ""
                 Toast.makeText(
                     this@PlayerActivity,
@@ -595,6 +615,8 @@ class PlayerActivity : Activity() {
 
     private fun cargarEpisodio(i: Int) {
         if (i !in episodios.indices) return
+        nativoDesdeWeb = false
+        autoBloqueado = false
         // En servidores web no se puede medir el avance: al pasar al siguiente se da por visto el anterior
         if (modoWeb && i == indiceEp + 1) {
             Progreso.marcarVisto(prefs, itemTitulo, episodios[indiceEp].titulo)
@@ -798,6 +820,11 @@ class PlayerActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                // Busca en el HTML / <video> la URL real (hay reproductores que no la piden hasta dar play)
+                if (url != null && url != "about:blank") {
+                    view.postDelayed({ escanearPagina() }, 1200)
+                    view.postDelayed({ escanearPagina() }, 4500)
+                }
                 // En modo directo no hay página propia que envíe la escala: se manda aquí
                 if (!webEnIframe && url != null && url != "about:blank") {
                     view.evaluateJavascript(
@@ -886,8 +913,9 @@ class PlayerActivity : Activity() {
         return w
     }
 
-    private fun mostrarWeb(lista: List<ServerLink>) {
+    private fun mostrarWeb(lista: List<ServerLink>, desdeFallo: Boolean = false) {
         if (lista.isEmpty()) return
+        if (!desdeFallo) autoBloqueado = false
         player?.pause()
         guardarPosicion()
         urlsWeb = lista
@@ -905,6 +933,7 @@ class PlayerActivity : Activity() {
     private fun cargarWeb() {
         val srv = urlsWeb[indiceWeb]
         directoDetectado = null
+        candidatosProbados.clear()
         hostWeb = Uri.parse(srv.url).host ?: ""
         actualizarBarra()
 
@@ -967,7 +996,9 @@ class PlayerActivity : Activity() {
         cargarWeb()
     }
 
-    // Se ejecuta en un hilo de red del WebView. Guarda el primer .m3u8 / .mp4 real que pide la página.
+    private val excluirMedia = Regex("(thumb|poster|preview|sprite|sample|trailer|promo|banner|logo|favicon|\\bads?\\b|advert)")
+
+    // Se ejecuta en un hilo de red del WebView: solo mira la URL y la manda a validar (sin bloquear la carga)
     private fun detectarDirecto(request: WebResourceRequest) {
         if (!modoWeb || directoDetectado != null) return
         val u = request.url.toString()
@@ -975,7 +1006,7 @@ class PlayerActivity : Activity() {
         val esHls = limpio.endsWith(".m3u8")
         val esMp4 = limpio.endsWith(".mp4") || limpio.endsWith(".webm")
         if (!esHls && !esMp4) return
-        if (Regex("(thumb|poster|preview|sprite|sample|trailer|promo|banner|logo|favicon)").containsMatchIn(limpio)) return
+        if (excluirMedia.containsMatchIn(limpio)) return
 
         val cab = HashMap<String, String>()
         val h = request.requestHeaders
@@ -987,16 +1018,72 @@ class PlayerActivity : Activity() {
             val p = if (emb != null) Uri.parse(emb) else null
             if (p?.scheme != null && p.host != null) cab["Referer"] = p.scheme + "://" + p.host + "/"
         }
+        proponerDirecto(u, esHls, cab)
+    }
+
+    // Valida el candidato (responde, es video, no es un clip corto/anuncio) y, si es bueno, lo acepta
+    private fun proponerDirecto(u: String, esHls: Boolean, cab: Map<String, String>) {
+        if (!modoWeb || directoDetectado != null) return
+        if (candidatosProbados.size >= 12 || !candidatosProbados.add(u.substringBefore('#'))) return
         val nombre = urlsWeb.getOrNull(indiceWeb)?.nombre ?: "Servidor"
-        directoDetectado = ServerLink(nombre + " (nativo)", u, if (esHls) "hls" else "mp4", cab)
-        runOnUiThread {
-            actualizarBarra()
-            mostrarBarraWeb()
+        val candidato = ServerLink("$nombre (nativo)", u, if (esHls) "hls" else "mp4", HashMap(cab))
+        val indiceAlProbar = indiceWeb
+        validador.execute {
+            val bueno = try { Servidores.esDirectoValido(candidato) } catch (e: Exception) { false }
+            if (!bueno) return@execute
+            runOnUiThread {
+                if (isFinishing || !modoWeb || directoDetectado != null || indiceWeb != indiceAlProbar) {
+                    return@runOnUiThread
+                }
+                directoDetectado = candidato
+                actualizarBarra()
+                mostrarBarraWeb()
+                if (prefs.getBoolean("auto_nativo", true) && !autoBloqueado) {
+                    Toast.makeText(this, "Cambiando al reproductor nativo", Toast.LENGTH_SHORT).show()
+                    reproducirDetectado()
+                }
+            }
+        }
+    }
+
+    private val jsExtraerMedia = """(function(){try{
+        var h=(document.documentElement.outerHTML||'').replace(/\\\//g,'/');
+        var o=[],m,re=/https?:\/\/[^"'\s\\<>)]+?\.(?:m3u8|mp4)(?:\?[^"'\s\\<>)]*)?/gi;
+        while((m=re.exec(h))&&o.length<8)o.push(m[0]);
+        var v=document.querySelectorAll('video,source');
+        for(var i=0;i<v.length;i++){var s=v[i].currentSrc||v[i].src;if(s&&/^https?:/.test(s))o.push(s);}
+        return JSON.stringify(o);}catch(e){return '[]';}})()"""
+
+    // Revisa el HTML y los <video> de la página: algunos servidores (p. ej. Uqload) dejan la URL real
+    // escrita en el reproductor y no la piden hasta que se da play
+    private fun escanearPagina() {
+        val w = web ?: return
+        if (!modoWeb || directoDetectado != null) return
+        w.evaluateJavascript(jsExtraerMedia) { crudo ->
+            if (!modoWeb || directoDetectado != null) return@evaluateJavascript
+            try {
+                val texto = JSONTokener(crudo ?: "null").nextValue() as? String ?: return@evaluateJavascript
+                val arr = JSONArray(texto)
+                val pagina = Uri.parse(w.url ?: urlsWeb.getOrNull(indiceWeb)?.url ?: "")
+                for (i in 0 until arr.length()) {
+                    val u = arr.optString(i, "")
+                    if (u.isBlank()) continue
+                    val limpio = u.substringBefore('?').substringBefore('#').lowercase()
+                    if (excluirMedia.containsMatchIn(limpio)) continue
+                    val cab = HashMap<String, String>()
+                    if (pagina.scheme != null && pagina.host != null) {
+                        cab["Referer"] = pagina.scheme + "://" + pagina.host + "/"
+                    }
+                    proponerDirecto(u, limpio.endsWith(".m3u8"), cab)
+                }
+            } catch (e: Exception) {
+            }
         }
     }
 
     private fun reproducirDetectado() {
         val d = directoDetectado ?: return
+        nativoDesdeWeb = true
         servidores = listOf(d)
         indiceServ = 0
         reproduciendo = true
@@ -1166,6 +1253,7 @@ class PlayerActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        validador.shutdownNow()
         player?.release()
         player = null
         web?.let {
