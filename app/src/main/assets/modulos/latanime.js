@@ -38,40 +38,76 @@ function detectSourceType(url, hintLabel = '') {
   return 'embed';
 }
 
+const KNOWN_HOSTS = [
+  [/uqload/i, 'Uqload'],
+  [/streamwish|wishembed|hglink|swhoi|swdyu|iplayerhls|strwish|hlswish|awish/i, 'StreamWish'],
+  [/vidhide|streamhide|guccihide|smoothpre|dhtpre|peytonepre|earnvids|ryderjet|filelions|vidhidepro/i, 'VidHide'],
+  [/filemoon|moonplayer|kerapoxy|files\.im/i, 'Filemoon'],
+  [/mp4upload/i, 'Mp4upload'],
+  [/ok\.ru|okru|odnoklassniki/i, 'Okru'],
+  [/yourupload/i, 'YourUpload'],
+  [/streamtape|strtape|stape|shavetape/i, 'Streamtape'],
+  [/dood|d0000|ds2play|ds2video|d-s\.io|do7go/i, 'Doodstream'],
+  [/mixdrop|mxdrop/i, 'Mixdrop'],
+  [/voe\.sx|voe-|\bvoe\b/i, 'VOE'],
+  [/wolfstream/i, 'WolfStream'],
+  [/netu|hqq|waaw/i, 'Netu'],
+  [/mega\.nz/i, 'Mega'],
+  [/mediafire/i, 'MediaFire'],
+  [/drive\.google/i, 'Google Drive'],
+  [/1fichier/i, '1fichier'],
+  [/\.m3u8|\.mp4/i, 'Directo']
+];
+
+function knownHostName(url) {
+  for (const [re, name] of KNOWN_HOSTS) if (re.test(url)) return name;
+  return '';
+}
+
 function isPreferredHost(url, label = '') {
-  const combined = `${url} ${label}`;
-  return /(streamwish|hglink|vidhide|filemoon|mp4upload|ok\.ru|okru|yourupload|streamtape|dood|mega\.nz|mediafire|drive\.google|1fichier|\.m3u8|\.mp4)/i.test(
-    combined
-  );
+  return !!knownHostName(`${url} ${label}`);
+}
+
+function tryDecode(raw) {
+  let s = String(raw || '').trim();
+  if (!s || /^(https?:)?\/\//i.test(s)) return s;
+  if (/%[0-9A-F]{2}/i.test(s)) { try { s = decodeURIComponent(s); } catch (_) {} }
+  if (/^[A-Za-z0-9+/_-]{12,}={0,2}$/.test(s)) {
+    let b = s.replace(/-/g, '+').replace(/_/g, '/');
+    while (b.length % 4) b += '=';
+    try { const d = atob(b).trim(); if (/^(https?:)?\/\//i.test(d) || d.startsWith('/')) return d; } catch (_) {}
+  }
+  return s;
+}
+
+// Enlaces tipo /reproductor?url=BASE64 -> la URL real del embed
+function unwrapParam(full) {
+  try {
+    const u = new URL(full);
+    for (const k of ['url', 'u', 'src', 'link', 'embed', 'video', 'id', 'data']) {
+      const v = u.searchParams.get(k);
+      if (!v) continue;
+      const d = tryDecode(v);
+      if (/^https?:\/\//i.test(d)) return d;
+    }
+  } catch (_) {}
+  return full;
 }
 
 function cleanUrlCandidate(raw, baseUrl) {
   if (!raw) return '';
   let s = String(raw).trim();
   if (!s) return '';
-
-  if (/^[A-Za-z0-9+/=]{24,}$/.test(s) && s.length % 4 === 0) {
-    try {
-      const decoded = atob(s);
-      if (/^https?:\/\//i.test(decoded) || decoded.startsWith('/')) {
-        s = decoded.trim();
-      }
-    } catch (_) {}
-  }
-
-  s = s
-    .replace(/\\\//g, '/')
-    .replace(/\\u0026/g, '&')
-    .replace(/&amp;/g, '&')
-    .replace(/^["']+|["']+$/g, '')
-    .trim();
-
-  if (!s || s.startsWith('javascript:') || s.startsWith('data:') || s.startsWith('blob:')) {
-    return '';
-  }
-
+  s = s.replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/&amp;/g, '&').replace(/^["']+|["']+$/g, '').trim();
+  s = tryDecode(s);
+  if (!s || /^(javascript:|data:|blob:|#)/i.test(s)) return '';
+  if (s.startsWith('//')) s = 'https:' + s;
+  // Un token suelto (que no sea URL ni ruta) no es un servidor: antes se volvía baseUrl/token
+  if (!/^https?:\/\//i.test(s) && !s.startsWith('/')) return '';
   try {
-    const full = api.abs(s, baseUrl);
+    let full = api.abs(s, baseUrl);
+    if (!/^https?:\/\//i.test(full) || isStaticAsset(full)) return '';
+    full = unwrapParam(full);
     if (!/^https?:\/\//i.test(full) || isStaticAsset(full)) return '';
     return full;
   } catch (_) {
@@ -316,7 +352,7 @@ function extractEpisodes(doc, htmlText, pageUrl) {
 return {
   id: 'latanime',
   name: 'LatAnime',
-  version: 2,
+  version: 4,
   baseUrl: BASE_URL,
 
   filters: FILTERS,
@@ -475,9 +511,11 @@ return {
         hostLabel = new URL(full).hostname.replace(/^www\./i, '');
       } catch (_) {}
 
-      const label = (hintLabel || hostLabel || `Servidor ${candidates.length + 1}`).trim();
+      let hint = String(hintLabel || '').replace(/\s+/g, ' ').trim();
+      if (hint.length > 28) hint = '';
+      const label = (knownHostName(full) || hint || hostLabel || `Servidor ${candidates.length + 1}`).trim();
       const type = forceType || detectSourceType(full, label);
-      candidates.push({ label, url: full, type });
+      candidates.push({ label, url: full, type, referer: BASE_URL + '/' });
     };
 
     // 1. Iframes
@@ -544,8 +582,74 @@ return {
       add(token.slice(1, -1), 'Servidor codificado');
     }
 
-    // Priorizar servidores conocidos/rápidos y evitar ruido genérico si ya hay opciones útiles
-    const preferred = candidates.filter((item) => isPreferredHost(item.url, item.label));
-    return preferred.length > 0 ? preferred : candidates;
+    // 5. Páginas intermedias del propio sitio (/reproductor, /embed...): se abren y se saca el iframe real
+    const siteHost = (() => { try { return new URL(BASE_URL).hostname.replace(/^www\./, ''); } catch (_) { return ''; } })();
+    const wrappers = candidates.filter((c) => {
+      try {
+        const u = new URL(c.url);
+        return u.hostname.replace(/^www\./, '') === siteHost && /reproduc|embed|player|ver|video/i.test(u.pathname);
+      } catch (_) { return false; }
+    }).slice(0, 8);
+    for (const w of wrappers) {
+      try {
+        const wtxt = await api.text(w.url, { headers: { Referer: absUrl } });
+        const wdoc = new DOMParser().parseFromString(wtxt, 'text/html');
+        const before = candidates.length;
+        wdoc.querySelectorAll('iframe[src], iframe[data-src], video source[src], video[src]').forEach((el) => {
+          add(el.getAttribute('src') || el.getAttribute('data-src'), w.label, el.tagName === 'IFRAME' ? 'embed' : '');
+        });
+        const un = wtxt.replace(/\\\//g, '/').replace(/&amp;/g, '&');
+        (un.match(mediaRegex) || []).forEach((u) => add(u, w.label));
+        if (candidates.length > before) w._expanded = true;
+      } catch (_) {}
+    }
+
+    // Quita ruido: la propia web, redes sociales, y los envoltorios ya expandidos
+    const isNoise = (c) => {
+      try {
+        const u = new URL(c.url);
+        if (/facebook|twitter|instagram|t\.me|telegram|whatsapp|discord|google-analytics|googletagmanager|doubleclick|youtube\.com\/(?:channel|@)/i.test(u.hostname + u.pathname)) return true;
+        if (c._expanded) return true;
+        if (u.hostname.replace(/^www\./, '') === siteHost && !/\.(m3u8|mp4)/i.test(u.pathname) && !/reproduc|embed|player/i.test(u.pathname)) return true;
+      } catch (_) {}
+      return false;
+    };
+    const clean = candidates.filter((c) => !isNoise(c));
+
+    // Los servidores conocidos van primero; los demás NO se descartan (antes uqload desaparecía
+    // en cuanto había otro servidor conocido como ok.ru)
+    const rank = (c) => (isPreferredHost(c.url, '') ? 0 : 1);
+    const list = clean
+      .map((c, i) => ({ c, i }))
+      .sort((x, y) => rank(x.c) - rank(y.c) || x.i - y.i)
+      .map((x) => x.c);
+    if (!list.length) throw new Error('No se encontraron servidores (¿Cloudflare o episodio sin video?)');
+    // Uqload: la URL real del video está escrita en el reproductor (sources: ["...mp4"]).
+    // Se saca aquí para que salga como servidor directo; si falla, queda el embed normal.
+    const resultado = [];
+    for (const item of list) {
+      const { _expanded, ...r } = item;
+      if (/uqload/i.test(r.url) && r.type !== 'mp4' && r.type !== 'hls') {
+        try {
+          const pagina = await api.text(r.url, { headers: { Referer: BASE_URL + '/' } });
+          const plano = pagina.replace(/\\\//g, '/');
+          const m =
+            plano.match(/sources\s*:\s*\[\s*["']([^"']+\.(?:mp4|m3u8)[^"']*)["']/i) ||
+            plano.match(/(https?:\/\/[^"'\s<>)]+\.(?:mp4|m3u8)(?:\?[^"'\s<>)]*)?)/i);
+          if (m && /^https?:\/\//i.test(m[1])) {
+            const origen = new URL(r.url).origin + '/';
+            resultado.push({
+              label: 'Uqload (directo)',
+              url: m[1],
+              type: /\.m3u8/i.test(m[1]) ? 'hls' : 'mp4',
+              referer: origen,
+              headers: { Referer: origen }
+            });
+          }
+        } catch (_) {}
+      }
+      resultado.push(r);
+    }
+    return resultado;
   }
 };
