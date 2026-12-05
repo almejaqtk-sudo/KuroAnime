@@ -98,7 +98,48 @@ object MotorHub {
         }
     }
 
+    // ---- Circuit breaker: si un módulo falla varias veces seguidas, se pausa un rato ----
+    // Así un módulo roto (sitio caído, Cloudflare...) no bloquea la pantalla 90 s en cada intento.
+    private class Circuito {
+        @Volatile var fallos = 0
+        @Volatile var abiertoHasta = 0L
+    }
+    private val circuitos = ConcurrentHashMap<String, Circuito>()
+    private const val UMBRAL_FALLOS = 3
+    private const val PAUSA_MS = 45_000L
+
     private fun llamar(clave: String, codigo: String, metodo: String, args: String): String {
+        // __info (instalar/actualizar) nunca se bloquea
+        val vigilado = metodo != "__info"
+        val circ = circuitos.getOrPut(clave) { Circuito() }
+        if (vigilado) {
+            val resta = circ.abiertoHasta - System.currentTimeMillis()
+            if (resta > 0) {
+                throw RuntimeException(
+                    "Módulo en pausa por fallos seguidos. Reintenta en ${(resta / 1000) + 1} s."
+                )
+            }
+        }
+        try {
+            val r = llamarSinVigilar(clave, codigo, metodo, args)
+            circ.fallos = 0
+            return r
+        } catch (e: RuntimeException) {
+            // "videos" falla con normalidad en episodios sin servidores: solo cuentan los tiempos
+            // agotados y los fallos de listados/detalles (sitio caído o bloqueado)
+            val tiempoAgotado = e.message?.startsWith("Tiempo agotado") == true
+            if (vigilado && (metodo != "videos" || tiempoAgotado)) {
+                circ.fallos++
+                if (circ.fallos >= UMBRAL_FALLOS) {
+                    circ.abiertoHasta = System.currentTimeMillis() + PAUSA_MS
+                    Log.w("MotorHub", "Circuito abierto para $clave tras ${circ.fallos} fallos")
+                }
+            }
+            throw e
+        }
+    }
+
+    private fun llamarSinVigilar(clave: String, codigo: String, metodo: String, args: String): String {
         preparar()
         codigos[clave] = codigo
         val id = contador.incrementAndGet()
@@ -208,21 +249,14 @@ object MotorHub {
         } catch (e: Exception) {
             // sin filtros del módulo: la app usa lo que traen los títulos cargados
         }
-        return Modulo(nombre, items, codigo, filtros, iconoDe(inf, codigo), inf.optString("version", ""))
+        return Modulo(nombre, items, codigo, filtros, iconoDe(inf), inf.optString("version", ""))
     }
 
-    // Imagen del módulo: la que él declare o el favicon de su página.
-    // Si el módulo no declara baseUrl, se busca la URL de su sitio dentro del propio código
-    // (const BASE_URL = '...' o la primera URL https) para que ningún módulo se quede sin imagen.
-    private fun iconoDe(inf: JSONObject, codigo: String = ""): String {
+    // Imagen del módulo: la que él declare o el favicon de su página
+    private fun iconoDe(inf: JSONObject): String {
         val icon = inf.optString("icon", "")
         if (icon.startsWith("http")) return icon
-        var base = inf.optString("baseUrl", "")
-        if (base.isEmpty() && codigo.isNotEmpty()) {
-            val m = Regex("""BASE_URL\s*=\s*['"`](https?://[^'"`\s]+)['"`]""").find(codigo)
-                ?: Regex("""['"`](https?://(?!www\.w3\.org)[a-z0-9.-]+\.[a-z]{2,}[^'"`\s]*)['"`]""", RegexOption.IGNORE_CASE).find(codigo)
-            base = m?.groupValues?.get(1).orEmpty()
-        }
+        val base = inf.optString("baseUrl", "")
         val host = try { URL(base).host } catch (e: Exception) { "" }
         return if (host.isEmpty()) "" else "https://www.google.com/s2/favicons?domain=$host&sz=128"
     }
@@ -441,7 +475,11 @@ object MotorHub {
 
             val etiqueta = v.optString("label", "").ifEmpty { "Servidor ${i + 1}" }
             val idioma = Servidores.normalizarIdioma(v.optString("lang", ""), etiqueta)
-            val enlace = ServerLink(etiqueta, url, tipo, headers, subs, idioma)
+            val enlace = ServerLink(
+                etiqueta, url, tipo, headers, subs, idioma,
+                skipSsl = v.optBoolean("skipSSL", v.optBoolean("skipSsl", false)),
+                forceM3u8 = v.optBoolean("forceM3U8", v.optBoolean("forceM3u8", false))
+            )
             if (tipo == "embed") web.add(enlace) else buenos.add(enlace)
         }
         // Solo se muestran los servidores que responden (los caídos se descartan)

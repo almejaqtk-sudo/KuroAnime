@@ -16,7 +16,10 @@ data class ServerLink(
     val headers: Map<String, String> = emptyMap(),
     val subtitulos: List<Subtitulo> = emptyList(),
     // Idioma del servidor: "DUB" (audio en español), "SUB" (subtitulado) o vacío si no se sabe
-    val idioma: String = ""
+    val idioma: String = "",
+    // Opciones del módulo para videos problemáticos (ignorar certificado SSL / tratar como HLS)
+    val skipSsl: Boolean = false,
+    val forceM3u8: Boolean = false
 )
 
 data class Episodio(val titulo: String, val servidores: List<ServerLink>)

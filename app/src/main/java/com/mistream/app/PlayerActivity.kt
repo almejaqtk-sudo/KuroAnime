@@ -40,6 +40,15 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import okhttp3.OkHttpClient
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -60,6 +69,29 @@ class PlayerActivity : Activity() {
     private var servidores: List<ServerLink> = emptyList()
     private var indiceServ = 0
     private var posInicial = 0L
+
+    // Reintentos automáticos del servidor actual (SSL inválido / formato raro)
+    private var autoClave = ""
+    private var skipSslForzado = false
+    private var forceM3u8Forzado = false
+    private var reintentosAuto = 0
+
+    // Cliente que NO verifica certificados. Solo se usa como reintento del servidor que falló por SSL.
+    private val clienteSinSsl: OkHttpClient by lazy {
+        val confiarTodo = object : X509TrustManager {
+            override fun checkClientTrusted(c: Array<X509Certificate>, a: String) {}
+            override fun checkServerTrusted(c: Array<X509Certificate>, a: String) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(null, arrayOf<TrustManager>(confiarTodo), SecureRandom())
+        OkHttpClient.Builder()
+            .sslSocketFactory(ctx.socketFactory, confiarTodo)
+            .hostnameVerifier { _, _ -> true }
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     // Servidores del episodio actual (para el selector)
     private var listaServidores: List<ServerLink> = emptyList()
@@ -267,6 +299,7 @@ class PlayerActivity : Activity() {
 
         exo.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                if (reintentarAuto(error)) return
                 val nombre = servidores.getOrNull(indiceServ)?.nombre ?: ""
                 Toast.makeText(
                     this@PlayerActivity,
@@ -1027,18 +1060,66 @@ class PlayerActivity : Activity() {
         }
     }
 
+    // Antes de saltar al siguiente servidor, se reintenta el mismo una vez con skipSSL o forceM3U8
+    private fun reintentarAuto(error: PlaybackException): Boolean {
+        val s = servidores.getOrNull(indiceServ) ?: return false
+        if (modoWeb || s.tipo == "embed" || reintentosAuto >= 2) return false
+
+        val causas = generateSequence(error as Throwable) { it.cause }.take(8).toList()
+        val errorSsl = causas.any { it is SSLException || it is CertificateException }
+        val errorFormato = error.errorCode in setOf(
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+        )
+
+        val aviso = when {
+            errorSsl && !skipSslForzado && !s.skipSsl -> {
+                skipSslForzado = true
+                "Certificado inválido: reintentando sin verificar SSL"
+            }
+            errorFormato && !forceM3u8Forzado && !s.forceM3u8 && s.tipo != "hls" && s.tipo != "dash" -> {
+                forceM3u8Forzado = true
+                "Formato no reconocido: reintentando como HLS"
+            }
+            else -> return false
+        }
+        reintentosAuto++
+        Toast.makeText(this, aviso, Toast.LENGTH_SHORT).show()
+        reproducir(s)
+        return true
+    }
+
     private fun reproducir(servidor: ServerLink) {
         val exo = player ?: return
         if (modoWeb) ocultarWeb()
 
-        val fuenteDatos = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(servidor.headers)
+        // Servidor distinto: se borran los reintentos del anterior
+        if (servidor.url != autoClave) {
+            autoClave = servidor.url
+            skipSslForzado = false
+            forceM3u8Forzado = false
+            reintentosAuto = 0
+        }
+        val sinSsl = servidor.skipSsl || skipSslForzado
+        val comoHls = servidor.forceM3u8 || forceM3u8Forzado
 
-        val mime = when (servidor.tipo) {
-            "hls" -> MimeTypes.APPLICATION_M3U8
-            "dash" -> MimeTypes.APPLICATION_MPD
-            "mp4" -> MimeTypes.VIDEO_MP4
+        val fuenteDatos: androidx.media3.datasource.DataSource.Factory =
+            if (sinSsl) {
+                OkHttpDataSource.Factory(clienteSinSsl)
+                    .setDefaultRequestProperties(servidor.headers)
+            } else {
+                DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setDefaultRequestProperties(servidor.headers)
+            }
+
+        val mime = when {
+            comoHls -> MimeTypes.APPLICATION_M3U8
+            servidor.tipo == "hls" -> MimeTypes.APPLICATION_M3U8
+            servidor.tipo == "dash" -> MimeTypes.APPLICATION_MPD
+            servidor.tipo == "mp4" -> MimeTypes.VIDEO_MP4
             else -> null
         }
 
