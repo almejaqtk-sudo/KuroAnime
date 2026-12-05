@@ -283,8 +283,8 @@ object Servidores {
 
     private fun abrir(url: String, headers: Map<String, String>, rango: String? = null): HttpURLConnection {
         val con = URL(url).openConnection() as HttpURLConnection
-        con.connectTimeout = 5000
-        con.readTimeout = 6000
+        con.connectTimeout = 7000
+        con.readTimeout = 9000
         con.instanceFollowRedirects = true
         con.setRequestProperty("User-Agent", UA)
         for ((k, v) in headers) con.setRequestProperty(k, v)
@@ -472,14 +472,20 @@ object Servidores {
         val pool = Executors.newFixedThreadPool(minOf(candidatos.size, 8))
         try {
             val tareas = candidatos.map { s -> Callable { evaluar(s) } }
-            val resultados = pool.invokeAll(tareas, 15, TimeUnit.SECONDS)
+            val resultados = pool.invokeAll(tareas, 20, TimeUnit.SECONDS)
             val estados = resultados.map { f ->
                 if (f.isCancelled) Estado.DUDOSO else try { f.get() } catch (e: Exception) { Estado.DUDOSO }
             }
-            // Mp4upload tarda en responder y a veces se agota el tiempo: si no está claramente caído, se conserva
-            val buenos = candidatos.filterIndexed { i, s ->
-                estados[i] == Estado.BUENO || (estados[i] == Estado.DUDOSO && esMp4upload(s))
-            }
+            // Un servidor web (embed) que no respondió a tiempo NO se descarta: hosts lentos como Uqload
+            // se agotaban en la comprobación (5-6 s) y desaparecían en cuanto otro servidor sí respondía.
+            // Los comprobados van primero y los dudosos después; los caídos/cortos siguen fuera.
+            val buenos = candidatos.withIndex()
+                .filter { (i, s) ->
+                    estados[i] == Estado.BUENO ||
+                        (estados[i] == Estado.DUDOSO && (esMp4upload(s) || s.tipo == "embed"))
+                }
+                .sortedBy { (i, _) -> if (estados[i] == Estado.BUENO) 0 else 1 } // estable
+                .map { it.value }
             if (buenos.isNotEmpty()) return buenos
             return candidatos.filterIndexed { i, _ -> estados[i] == Estado.DUDOSO }
         } finally {
