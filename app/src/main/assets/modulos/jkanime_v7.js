@@ -760,10 +760,150 @@ async function episodePageExists(url) {
   }
 }
 
+
+/* ---------- ÚLTIMOS EPISODIOS (portada de la web) ---------- */
+// La portada lista los episodios recién publicados con enlaces tipo /<anime>/<número>/.
+// Se leen en el orden de la web y cada tarjeta abre la ficha del anime (/<anime>/).
+const RECENT_TITLE = /(?:[uú]ltim|reciente|recien|nuevo|reci[eé]n|estren|agregad|a[nñ]adid|actualizad)/i;
+
+function prettySlug(slug) {
+  return decodeURIComponent(slug).replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
+}
+
+function episodeLinkInfo(a, baseUrl) {
+  const raw = (a.getAttribute('href') || '').trim();
+  if (!raw || raw === '#' || raw.startsWith('javascript:')) return null;
+  try {
+    const u = new URL(api.abs(raw, baseUrl));
+    if (u.hostname !== new URL(baseUrl).hostname) return null;
+    const m = u.pathname.match(/^\/([^/]+)\/(\d+(?:\.\d+)?)\/?$/);
+    if (!m || NAV_SLUGS.test('/' + m[1] + '/') || isNavOrCategoryUrl('/' + m[1] + '/')) return null;
+    return { slug: m[1], ep: m[2], url: u.href };
+  } catch (_) { return null; }
+}
+
+function parseLatestFromHome(doc, baseUrl) {
+  // Recorre encabezados y enlaces en el orden de la página para saber en qué sección está cada episodio
+  const nodes = Array.from(doc.querySelectorAll('h1, h2, h3, h4, h5, h6, a[href]'));
+  const entries = [];
+  let section = '';
+  for (const n of nodes) {
+    if (/^H[1-6]$/.test(n.tagName)) {
+      if (n.closest('a[href]') || n.querySelector('a[href]')) continue; // título de una tarjeta, no de una sección
+      const t = (n.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t && t.length <= 45) section = t;
+      continue;
+    }
+    const info = episodeLinkInfo(n, baseUrl);
+    if (info) entries.push({ a: n, info, section });
+  }
+  if (!entries.length) return [];
+
+  // 1) la sección que se llama "Últimos/Recientes/Nuevos episodios..."; si no existe, 2) todo lo que haya
+  const bySection = new Map();
+  for (const e of entries) {
+    if (!bySection.has(e.section)) bySection.set(e.section, []);
+    bySection.get(e.section).push(e);
+  }
+  let chosen = null;
+  for (const [name, list] of bySection) {
+    if (RECENT_TITLE.test(name) && /episod|cap[ií]tul|anime/i.test(name) && list.length >= 3) { chosen = list; break; }
+  }
+  if (!chosen) for (const [name, list] of bySection) if (RECENT_TITLE.test(name) && list.length >= 3) { chosen = list; break; }
+  if (!chosen) chosen = entries;
+
+  const out = [];
+  const seen = new Set();
+  for (const { a, info } of chosen) {
+    if (seen.has(info.slug)) continue;
+    // Tarjeta: sube mientras el contenedor no incluya episodios de otro anime
+    let box = a;
+    for (let i = 0; i < 5 && box.parentElement; i++) {
+      const parent = box.parentElement;
+      const others = Array.from(parent.querySelectorAll('a[href]')).map((x) => episodeLinkInfo(x, baseUrl)).filter((x) => x && x.slug !== info.slug);
+      if (others.length) break;
+      box = parent;
+    }
+    const img = box.querySelector('img');
+    const bg = box.querySelector('[data-setbg]');
+    const coverRaw =
+      (img && (img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('src'))) ||
+      (bg && bg.getAttribute('data-setbg')) || '';
+    let title = (
+      box.querySelector('h1, h2, h3, h4, h5, h6, .title, .name')?.textContent ||
+      (img && img.getAttribute('alt')) || a.getAttribute('title') || ''
+    ).replace(/\s+/g, ' ').trim();
+    title = title.replace(/\s*[-–:]?\s*(?:episodio|ep\.?|cap[ií]tulo)\s*\d+.*$/i, '').trim();
+    if (!title || /^cargando/i.test(title)) title = prettySlug(info.slug);
+    seen.add(info.slug);
+    out.push(fixCover({
+      title,
+      cover: coverRaw ? api.abs(coverRaw, baseUrl) : '',
+      url: api.abs('/' + info.slug + '/', baseUrl),
+      sub: 'Episodio ' + info.ep
+    }));
+  }
+  return out;
+}
+
+/* ---------- PORTADAS REALES para "Últimos episodios" ----------
+   La portada de la web muestra una captura del episodio (a veces ni existe todavía y no carga).
+   La app muestra la portada vertical del anime: la del directorio en emisión o la de su ficha (se guarda para no pedirla otra vez). */
+const posterCache = new Map();
+
+function posterOfPage(doc) {
+  const raw =
+    pickAttr(doc, ['.anime__details__pic'], 'data-setbg') ||
+    pickAttr(doc, ['meta[property="og:image"]'], 'content') ||
+    pickAttr(doc, ['.anime__details__pic img', '.poster img', '.cover img'], 'src');
+  if (!raw) return '';
+  try { return fixCover({ cover: api.abs(raw, BASE_URL) }).cover; } catch (_) { return ''; }
+}
+
+async function fetchPoster(slug) {
+  if (posterCache.has(slug)) return posterCache.get(slug);
+  try {
+    const html = await getText(api.abs('/' + slug + '/', BASE_URL));
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const p = posterOfPage(doc);
+    if (p) { posterCache.set(slug, p); return p; }
+  } catch (_) {}
+  return '';
+}
+
+async function applyPosters(items, mod) {
+  const slugOf = (u) => { try { return new URL(u).pathname.replace(/^\/|\/$/g, ''); } catch (_) { return ''; } };
+  const missingNow = () => items.map((it) => slugOf(it.url)).filter((sl) => sl && !posterCache.has(sl));
+
+  // 1) Directorio "En emisión": son las mismas portadas (vertical) del catálogo, y casi todo lo que sale
+  //    en los últimos episodios está en emisión. Pocas peticiones cubren casi toda la lista.
+  for (let p = 1; p <= 5 && missingNow().length; p++) {
+    try {
+      const list = await mod.search('', p, { status: 'emision' });
+      if (!list || !list.length) break;
+      list.forEach((it) => {
+        const sl = slugOf(it.url);
+        if (sl && !sl.includes('/') && it.cover && !posterCache.has(sl)) posterCache.set(sl, it.cover);
+      });
+    } catch (_) { break; }
+  }
+
+  // 2) Los que aún falten (animes largos fuera de emisión, etc.): su propia ficha
+  const rest = missingNow().slice(0, 10);
+  if (rest.length) await Promise.race([Promise.all(rest.map((sl) => fetchPoster(sl))), sleep(6000)]);
+
+  // 3) Si algo sigue sin portada se deja vacío; así la app no intenta una dirección inventada
+  for (const it of items) {
+    const sl = slugOf(it.url);
+    it.cover = posterCache.get(sl) || '';
+  }
+  return items;
+}
+
 return {
   id: 'jkanime',
   name: 'JKAnime',
-  version: 8,
+  version: 11,
   baseUrl: BASE_URL,
 
   filters: FILTERS,
@@ -786,6 +926,22 @@ return {
     }
 
     return [];
+  },
+
+
+  // Pantalla principal: los episodios que acaban de salir, igual que en la portada de la web
+  async latest(page = 1) {
+    const p = Math.max(1, Number(page) || 1);
+    if (p > 1) return this.home(p); // "Cargar más": se sigue con el catálogo
+    try {
+      const html = await getText(api.abs('/', BASE_URL));
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const list = parseLatestFromHome(doc, BASE_URL);
+      if (list.length) return await applyPosters(list.slice(0, 36), this);
+    } catch (e) {
+      api.log && api.log('JKAnime latest: ' + ((e && e.message) || e));
+    }
+    return this.home(1); // si la portada cambia de formato, la app sigue mostrando el catálogo
   },
 
   async search(query, page = 1, filters = {}) {
