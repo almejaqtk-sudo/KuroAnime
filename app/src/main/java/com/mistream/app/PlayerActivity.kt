@@ -6,7 +6,20 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
+import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.media.AudioManager
+import android.provider.Settings
+import android.view.ViewConfiguration
+import android.widget.SeekBar
+import androidx.media3.common.C
+import androidx.media3.common.TrackSelectionOverride
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -207,7 +220,8 @@ class PlayerActivity : Activity() {
 
         raiz = FrameLayout(this)
         raiz.setBackgroundColor(Color.BLACK)
-        vistaExo = PlayerView(this)
+        // TextureView (res/layout/vista_exo_textura.xml): permite filtros de color/contraste/brillo
+        vistaExo = layoutInflater.inflate(R.layout.vista_exo_textura, raiz, false) as PlayerView
         vistaExo.resizeMode = modosEscala[idxEscala]
         vistaExo.controllerHideOnTouch = true
         raiz.addView(vistaExo)
@@ -284,11 +298,18 @@ class PlayerActivity : Activity() {
         lpAdelante.setMargins(0, 0, dp(150), 0)
         raiz.addView(bAdelante, lpAdelante)
         setContentView(raiz)
+        cargarFiltros()
+        crearIndicador()
+        crearPanelAjustes()
+        configurarGestos()
+        enlazarTuerca()
+        aplicarFiltros()
 
         // Con video directo, los botones aparecen y desaparecen junto con los controles
         vistaExo.setControllerVisibilityListener(
             PlayerView.ControllerVisibilityListener { visibilidad ->
                 controlesVisibles = visibilidad == View.VISIBLE
+                if (controlesVisibles) enlazarTuerca()
                 actualizarBarra()
             }
         )
@@ -472,6 +493,352 @@ class PlayerActivity : Activity() {
         actualizarBarra()
         barra.removeCallbacks(ocultadorBarra)
         barra.postDelayed(ocultadorBarra, 4000)
+    }
+
+
+    // ---------- Gestos laterales: brillo (izquierda) y volumen (derecha) ----------
+
+    private lateinit var indicador: TextView
+    private val ocultadorIndicador = Runnable { indicador.visibility = View.GONE }
+    private var gestoModo = 0 // 0 = ninguno, 1 = brillo, 2 = volumen
+    private var gestoBloqueado = false
+    private var gestoX0 = 0f
+    private var gestoY0 = 0f
+    private var gestoValor0 = 0f
+    private var panelCierra = false
+
+    private fun crearIndicador() {
+        indicador = TextView(this)
+        indicador.setTextColor(Color.WHITE)
+        indicador.textSize = 16f
+        indicador.setTypeface(null, Typeface.BOLD)
+        indicador.gravity = Gravity.CENTER
+        indicador.setPadding(dp(16), dp(10), dp(16), dp(10))
+        indicador.background = Ui.fondo(this, Color.parseColor("#CC181B2A"), 24)
+        indicador.visibility = View.GONE
+        raiz.addView(
+            indicador,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.CENTER_HORIZONTAL or Gravity.TOP; topMargin = dp(24) }
+        )
+    }
+
+    private fun mostrarIndicador(texto: String) {
+        indicador.text = texto
+        indicador.visibility = View.VISIBLE
+        indicador.removeCallbacks(ocultadorIndicador)
+        indicador.postDelayed(ocultadorIndicador, 900)
+    }
+
+    private fun brilloActual(): Float {
+        val b = window.attributes.screenBrightness
+        if (b >= 0f) return b
+        return try {
+            Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+        } catch (e: Exception) {
+            0.5f
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun configurarGestos() {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        vistaExo.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    gestoModo = 0
+                    gestoBloqueado = false
+                    gestoX0 = ev.x
+                    gestoY0 = ev.y
+                    panelCierra = panelAjustes.visibility == View.VISIBLE
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (panelCierra) return@setOnTouchListener true
+                    if (gestoModo == 0 && !gestoBloqueado) {
+                        val dx = ev.x - gestoX0
+                        val dy = ev.y - gestoY0
+                        if (abs(dy) > slop && abs(dy) > abs(dx) * 1.5f) {
+                            val zona = gestoX0 / v.width.coerceAtLeast(1)
+                            when {
+                                zona < 0.35f -> { gestoModo = 1; gestoValor0 = brilloActual() }
+                                zona > 0.65f -> {
+                                    gestoModo = 2
+                                    val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    gestoValor0 = audio.getStreamVolume(AudioManager.STREAM_MUSIC) / max.toFloat()
+                                }
+                                else -> gestoBloqueado = true
+                            }
+                        } else if (abs(dx) > slop) {
+                            gestoBloqueado = true
+                        }
+                    }
+                    if (gestoModo == 0) return@setOnTouchListener false
+                    // Recorrer ~75 % del alto de la pantalla = de 0 a 100 %
+                    val delta = -(ev.y - gestoY0) / (v.height.coerceAtLeast(1) * 0.75f)
+                    val nuevo = (gestoValor0 + delta).coerceIn(0f, 1f)
+                    if (gestoModo == 1) {
+                        val lp = window.attributes
+                        lp.screenBrightness = nuevo.coerceAtLeast(0.02f)
+                        window.attributes = lp
+                        mostrarIndicador("Brillo  " + (nuevo * 100).roundToInt() + "%")
+                    } else {
+                        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                        audio.setStreamVolume(AudioManager.STREAM_MUSIC, (nuevo * max).roundToInt(), 0)
+                        mostrarIndicador("Volumen  " + (nuevo * 100).roundToInt() + "%")
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val consumir = gestoModo != 0 || panelCierra
+                    if (panelCierra && gestoModo == 0 && ev.actionMasked == MotionEvent.ACTION_UP) ocultarPanel()
+                    gestoModo = 0
+                    panelCierra = false
+                    consumir
+                }
+                else -> false
+            }
+        }
+    }
+
+    // ---------- Mejorar imagen: color / contraste / brillo del video (tuerca del reproductor nativo) ----------
+
+    private lateinit var panelAjustes: LinearLayout
+    private var fSat = 1f
+    private var fCon = 1f
+    private var fBri = 1f
+    private val barrasFiltro = ArrayList<Triple<SeekBar, TextView, () -> Unit>>()
+
+    private fun cargarFiltros() {
+        fSat = prefs.getFloat("f_color", 1f)
+        fCon = prefs.getFloat("f_contraste", 1f)
+        fBri = prefs.getFloat("f_brillo", 1f)
+    }
+
+    private fun guardarFiltros() {
+        prefs.edit().putFloat("f_color", fSat).putFloat("f_contraste", fCon).putFloat("f_brillo", fBri).apply()
+    }
+
+    // Color = saturación; contraste = escala alrededor del gris medio; brillo = desplazamiento
+    private fun aplicarFiltros() {
+        val v = vistaExo.videoSurfaceView ?: return
+        if (abs(fSat - 1f) < 0.005f && abs(fCon - 1f) < 0.005f && abs(fBri - 1f) < 0.005f) {
+            v.setLayerType(View.LAYER_TYPE_NONE, null)
+            return
+        }
+        val cm = ColorMatrix()
+        cm.setSaturation(fSat)
+        val t = (-0.5f * fCon + 0.5f) * 255f + (fBri - 1f) * 110f
+        cm.postConcat(
+            ColorMatrix(
+                floatArrayOf(
+                    fCon, 0f, 0f, 0f, t,
+                    0f, fCon, 0f, 0f, t,
+                    0f, 0f, fCon, 0f, t,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        )
+        val paint = Paint()
+        paint.colorFilter = ColorMatrixColorFilter(cm)
+        v.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+    }
+
+    private fun crearPanelAjustes() {
+        val naranja = ColorStateList.valueOf(Color.parseColor("#F57C24"))
+        panelAjustes = LinearLayout(this)
+        panelAjustes.orientation = LinearLayout.VERTICAL
+        panelAjustes.background = Ui.fondo(this, Color.parseColor("#F2202020"), 8)
+        panelAjustes.setPadding(dp(16), dp(10), dp(16), dp(12))
+        panelAjustes.isClickable = true // que los toques no pasen al video
+        panelAjustes.visibility = View.GONE
+
+        fun fila(nombre: String, min: Float, max: Float, valor: () -> Float, poner: (Float) -> Unit) {
+            val cab = LinearLayout(this)
+            cab.orientation = LinearLayout.HORIZONTAL
+            val n = TextView(this)
+            n.text = nombre
+            n.setTextColor(Color.WHITE)
+            n.textSize = 15f
+            n.setTypeface(null, Typeface.BOLD)
+            val vl = TextView(this)
+            vl.setTextColor(Color.parseColor("#B0B0B0"))
+            vl.textSize = 13f
+            cab.addView(n, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            cab.addView(vl)
+            panelAjustes.addView(cab)
+
+            val sb = SeekBar(this)
+            sb.max = 200
+            sb.progressTintList = naranja
+            sb.thumbTintList = naranja
+            sb.setPadding(dp(8), dp(4), dp(8), dp(4))
+            fun refrescar() {
+                sb.progress = (((valor() - min) / (max - min)) * 200f).roundToInt().coerceIn(0, 200)
+                vl.text = "(" + String.format(java.util.Locale.US, "%.2f", valor()) + ")"
+            }
+            sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar, p: Int, deUsuario: Boolean) {
+                    if (!deUsuario) return
+                    poner(min + (max - min) * p / 200f)
+                    vl.text = "(" + String.format(java.util.Locale.US, "%.2f", valor()) + ")"
+                    aplicarFiltros()
+                }
+                override fun onStartTrackingTouch(b: SeekBar) {}
+                override fun onStopTrackingTouch(b: SeekBar) { guardarFiltros() }
+            })
+            refrescar()
+            barrasFiltro.add(Triple(sb, vl, ::refrescar))
+            panelAjustes.addView(
+                sb,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(2) }
+            )
+        }
+        fila("Color", 0f, 2f, { fSat }, { fSat = it })
+        fila("Brillo", 0.5f, 1.5f, { fBri }, { fBri = it })
+        fila("Contraste", 0.5f, 1.5f, { fCon }, { fCon = it })
+
+        fun boton(texto: String, accion: () -> Unit): TextView {
+            val t = TextView(this)
+            t.text = texto
+            t.setTextColor(Color.WHITE)
+            t.textSize = 13f
+            t.setTypeface(null, Typeface.BOLD)
+            t.gravity = Gravity.CENTER
+            t.maxLines = 1
+            t.setPadding(dp(6), dp(8), dp(6), dp(8))
+            t.background = Ui.fondo(this, Color.parseColor("#4D4D4D"), 6)
+            t.setOnClickListener { accion() }
+            return t
+        }
+        val reiniciar = boton("Reiniciar filtros") {
+            fSat = 1f; fCon = 1f; fBri = 1f
+            barrasFiltro.forEach { it.third() }
+            guardarFiltros()
+            aplicarFiltros()
+        }
+        panelAjustes.addView(
+            reiniciar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+
+        // Lo que antes abría la tuerca: velocidad, audio y subtítulos
+        val extra = LinearLayout(this)
+        extra.orientation = LinearLayout.HORIZONTAL
+        val opciones = listOf<Pair<String, () -> Unit>>(
+            "Velocidad" to { ocultarPanel(); elegirVelocidad() },
+            "Audio" to { ocultarPanel(); elegirPista(C.TRACK_TYPE_AUDIO, "Audio") },
+            "Subtítulos" to { ocultarPanel(); elegirPista(C.TRACK_TYPE_TEXT, "Subtítulos") }
+        )
+        for ((i, o) in opciones.withIndex()) {
+            extra.addView(
+                boton(o.first, o.second),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { if (i > 0) leftMargin = dp(6) }
+            )
+        }
+        panelAjustes.addView(
+            extra,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+
+        raiz.addView(
+            panelAjustes,
+            FrameLayout.LayoutParams(dp(300), FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                rightMargin = dp(24)
+            }
+        )
+    }
+
+    // La tuerca del reproductor ahora abre este panel (el menú original se reemplaza)
+    private fun enlazarTuerca() {
+        try {
+            val id = resources.getIdentifier("exo_settings", "id", packageName)
+            if (id != 0) vistaExo.findViewById<View>(id)?.setOnClickListener { alternarPanel() }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun alternarPanel() {
+        if (panelAjustes.visibility == View.VISIBLE) {
+            ocultarPanel()
+        } else {
+            panelAjustes.visibility = View.VISIBLE
+            vistaExo.hideController() // se esconden los controles para ver bien la imagen
+        }
+    }
+
+    private fun ocultarPanel() {
+        if (::panelAjustes.isInitialized) panelAjustes.visibility = View.GONE
+    }
+
+    private fun elegirVelocidad() {
+        val exo = player ?: return
+        val vals = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        val nombres = arrayOf("0.5x", "0.75x", "Normal (1x)", "1.25x", "1.5x", "2x")
+        val actual = vals.indexOfFirst { abs(it - exo.playbackParameters.speed) < 0.01f }
+        AlertDialog.Builder(this)
+            .setTitle("Velocidad")
+            .setSingleChoiceItems(nombres, actual) { d, which ->
+                exo.setPlaybackSpeed(vals[which])
+                d.dismiss()
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
+    }
+
+    // Audio / subtítulos del video actual (sin usar el diálogo de media3, que pide un tema AppCompat)
+    private fun elegirPista(tipo: Int, titulo: String) {
+        val exo = player ?: return
+        val pistas = ArrayList<Pair<androidx.media3.common.Tracks.Group, Int>>()
+        val nombres = ArrayList<String>()
+        var seleccion = -1
+        if (tipo == C.TRACK_TYPE_TEXT) { nombres.add("Desactivados"); seleccion = 0 }
+        for (g in exo.currentTracks.groups) {
+            if (g.type != tipo) continue
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                val f = g.getTrackFormat(i)
+                val lang = f.language?.let { java.util.Locale(it).displayLanguage } ?: ""
+                nombres.add(f.label ?: lang.ifEmpty { "Pista " + (pistas.size + 1) })
+                if (g.isTrackSelected(i)) seleccion = nombres.size - 1
+                pistas.add(g to i)
+            }
+        }
+        if (pistas.isEmpty()) {
+            Toast.makeText(this, "Este video no tiene opciones de " + titulo.lowercase(), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val desfase = if (tipo == C.TRACK_TYPE_TEXT) 1 else 0
+        AlertDialog.Builder(this)
+            .setTitle(titulo)
+            .setSingleChoiceItems(nombres.toTypedArray(), seleccion) { d, which ->
+                val b = exo.trackSelectionParameters.buildUpon()
+                if (tipo == C.TRACK_TYPE_TEXT && which == 0) {
+                    b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                } else {
+                    val (g, i) = pistas[which - desfase]
+                    b.setTrackTypeDisabled(tipo, false)
+                    b.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                }
+                exo.trackSelectionParameters = b.build()
+                d.dismiss()
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
     }
 
     // ---------- Escala: Ajustar / Rellenar / Alargar ----------
@@ -916,6 +1283,7 @@ class PlayerActivity : Activity() {
     private fun mostrarWeb(lista: List<ServerLink>, desdeFallo: Boolean = false) {
         if (lista.isEmpty()) return
         if (!desdeFallo) autoBloqueado = false
+        ocultarPanel()
         player?.pause()
         guardarPosicion()
         urlsWeb = lista
@@ -1039,7 +1407,6 @@ class PlayerActivity : Activity() {
                 actualizarBarra()
                 mostrarBarraWeb()
                 if (prefs.getBoolean("auto_nativo", true) && !autoBloqueado) {
-                    Toast.makeText(this, "Cambiando al reproductor nativo", Toast.LENGTH_SHORT).show()
                     reproducirDetectado()
                 }
             }
@@ -1116,6 +1483,8 @@ class PlayerActivity : Activity() {
     override fun onBackPressed() {
         if (vistaCompleta != null) {
             salirPantallaCompleta()
+        } else if (::panelAjustes.isInitialized && panelAjustes.visibility == View.VISIBLE) {
+            ocultarPanel()
         } else {
             @Suppress("DEPRECATION")
             super.onBackPressed()
