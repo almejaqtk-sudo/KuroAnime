@@ -113,6 +113,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("mistream", MODE_PRIVATE)
+        // Al abrir la app de cero siempre se empieza en AnimeAV1 (no en el último módulo usado).
+        // Si la pantalla solo se recrea (girar el teléfono), se conserva el módulo elegido.
+        if (savedInstanceState == null) prefs.edit().remove("modulo_sel").apply()
         Repositorio.asegurarIntegrado(prefs)
         Catalogo.actualizarInstalados(prefs)
 
@@ -396,12 +399,13 @@ class MainActivity : Activity() {
         reiniciarMas()
         todos = r.modulos.flatMap { it.items }
         nombresModulos = r.modulos.map { it.nombre }.distinct()
-        // Siempre hay un módulo elegido: el último que usaste o, si no hay, el primero de la lista
+        // Siempre hay un módulo elegido: el que ya tenías en esta sesión o, si no hay, AnimeAV1 (o el primero de la lista)
         val sel = moduloSel
         if (sel == null || !nombresModulos.contains(sel)) {
             val guardado = prefs.getString("modulo_sel", null)
             moduloSel = if (guardado != null && nombresModulos.contains(guardado)) guardado
-            else ordenModulos().firstOrNull()?.second?.firstOrNull() ?: nombresModulos.firstOrNull()
+            else nombresModulos.firstOrNull { it.equals("AnimeAV1", ignoreCase = true) }
+                ?: ordenModulos().firstOrNull()?.second?.firstOrNull() ?: nombresModulos.firstOrNull()
         }
         pModulo.text = (moduloSel ?: "Módulos") + " ▾"
         reconstruirFiltros()
