@@ -67,6 +67,75 @@
     return m;
   }
 
+
+  // ---- Géneros de respaldo: si details() de un módulo no devuelve géneros (o devuelve el menú entero),
+  // se leen de la ficha de forma genérica para que TODOS los módulos (anime y hentai) muestren sus géneros ----
+  var GEN_HREF = /(?:genre|genero|generos|g[eé]neros|categoria|categorias|category|tag)(?:\/|=|%5b|\[|-)/i;
+  var GEN_FUERA = 'header, nav, footer, .menu, .navbar, .nav, .dropdown-menu, .sidebar, .widget, [class*="menu"], [id*="menu"]';
+  function limpiaGenero(t) {
+    t = String(t || '').replace(/\s+/g, ' ').trim().replace(/\s*\(\d+\)$/, '').replace(/\d+$/, '').replace(/^[#,;·|\-\s]+|[#,;·|\-\s]+$/g, '').trim();
+    if (t.length < 2 || t.length > 28) return '';
+    if (/^(?:ver\s+m[aá]s|todos?|inicio|home|g[eé]neros?|categor[ií]as?|anime|animes|hentai|login|registr)/i.test(t)) return '';
+    return t;
+  }
+  function unicos(lista) {
+    var vistos = {}, out = [];
+    lista.forEach(function (g) { var k = g.toLowerCase(); if (g && !vistos[k]) { vistos[k] = 1; out.push(g); } });
+    return out;
+  }
+  function extraerGeneros(doc) {
+    var out = [];
+    // 1) enlaces a géneros dentro del contenido (no en menús, cabecera ni pie)
+    var enlaces = Array.prototype.slice.call(doc.querySelectorAll('a[href], a[rel~="tag"]')).filter(function (a) {
+      var h = a.getAttribute('href') || '';
+      return (GEN_HREF.test(h) || /\btag\b/.test(a.getAttribute('rel') || '')) && !a.closest(GEN_FUERA);
+    });
+    out = unicos(enlaces.map(function (a) { return limpiaGenero(a.textContent); }));
+    if (out.length && out.length <= 20) return out;
+    // 2) bloque con etiqueta "Género(s):" -> enlaces o texto separado por comas
+    out = [];
+    var etiquetas = Array.prototype.slice.call(doc.querySelectorAll('b, strong, span, dt, th, label, h2, h3, h4, div, p')).filter(function (e) {
+      return e.children.length === 0 && /^g[eé]neros?\s*:?$/i.test((e.textContent || '').trim());
+    });
+    for (var i = 0; i < etiquetas.length && !out.length; i++) {
+      var cont = etiquetas[i].parentElement;
+      if (cont && cont.textContent.trim().length <= etiquetas[i].textContent.trim().length + 3 && cont.parentElement) cont = cont.parentElement;
+      if (!cont) continue;
+      var as = Array.prototype.slice.call(cont.querySelectorAll('a'));
+      if (as.length) out = unicos(as.map(function (a) { return limpiaGenero(a.textContent); }));
+      else out = unicos(cont.textContent.replace(/^[\s\S]*?g[eé]neros?\s*:?/i, '').split(/[,\/|·]/).map(limpiaGenero));
+      if (out.length > 20) out = [];
+    }
+    if (out.length) return out;
+    // 3) JSON-LD (schema.org: "genre")
+    var ld = Array.prototype.slice.call(doc.querySelectorAll('script[type="application/ld+json"]'));
+    for (var j = 0; j < ld.length && !out.length; j++) {
+      try {
+        var d = JSON.parse(ld[j].textContent);
+        var g = (Array.isArray(d) ? d : [d]).map(function (x) { return x && x.genre; }).filter(Boolean)[0];
+        if (g) out = unicos((Array.isArray(g) ? g : String(g).split(',')).map(limpiaGenero));
+      } catch (e) {}
+    }
+    if (out.length) return out;
+    // 4) enlaces de género también en barras laterales de la ficha (solo si son pocos)
+    var lat = Array.prototype.slice.call(doc.querySelectorAll('aside a[href]')).filter(function (a) {
+      return GEN_HREF.test(a.getAttribute('href') || '') && !a.closest('header, nav, footer');
+    });
+    out = unicos(lat.map(function (a) { return limpiaGenero(a.textContent); }));
+    return out.length && out.length <= 12 ? out : [];
+  }
+  async function completarGeneros(det, urlDetalle) {
+    try {
+      var gs = Array.isArray(det.genres) ? det.genres.map(limpiaGenero).filter(Boolean) : [];
+      if (gs.length && gs.length <= 25) { det.genres = unicos(gs); return; }
+      var url = det.url || urlDetalle;
+      if (!url) return;
+      var nuevos = extraerGeneros(await api.html(url));
+      if (nuevos.length) det.genres = nuevos;
+      else if (gs.length > 25) det.genres = [];
+    } catch (e) { api.log('géneros de respaldo: ' + ((e && e.message) || e)); }
+  }
+
   window.__kuroCall = function (id, clave, code, metodo, argsJson) {
     (async function () {
       try {
@@ -98,10 +167,11 @@
             var epUrl = a[0], ep = a[1] || {}, detUrl = a[2];
             var dk = clave + '|' + detUrl;
             var det = detCache[dk];
-            if (!det && detUrl) { det = await m.details(detUrl); if (det && det.episodes && det.episodes.length) detCache[dk] = det; }
+            if (!det && detUrl) { det = await m.details(detUrl); if (det && typeof det === 'object') await completarGeneros(det, detUrl); if (det && det.episodes && det.episodes.length) detCache[dk] = det; }
             out = await m.videos(epUrl, { detail: det, episode: ep });
           } else {
             out = await m[metodo].apply(m, a);
+            if (metodo === 'details' && out && typeof out === 'object') await completarGeneros(out, a[0]);
             if (metodo === 'details' && out && out.episodes && out.episodes.length) detCache[clave + '|' + a[0]] = out;
           }
         }
