@@ -1,15 +1,64 @@
-// AnimeAV1 (módulo integrado en KuroAnime) - versión 4 (episodio 0 para películas, sin Mega, Mp4upload/HLS primero)
+// AnimeAV1 (módulo integrado en KuroAnime) - v11
+// Cola anti-rate-limit + reintentos + caché; episodios con URL real /media/slug/N;
+// año y géneros acotados a la ficha; más servidores (base64 + hosts nuevos); horario cacheado.
 const BASE_URL = 'https://animeav1.com';
 
+/* ---------- RED: cola + reintentos + caché ---------- */
+const MIN_GAP_MS = 350;
+let nextSlot = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function rawText(url, opt) {
+  let lastErr;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const slot = Math.max(Date.now(), nextSlot);
+    nextSlot = slot + MIN_GAP_MS;
+    if (slot > Date.now()) await sleep(slot - Date.now());
+    try {
+      return await api.text(url, opt);
+    } catch (e) {
+      lastErr = e;
+      const st = e && e.status;
+      if ((st === 403 || st === 429 || st === 503) && attempt < 4) {
+        await sleep(1200 * (attempt + 1));
+        nextSlot = Math.max(nextSlot, Date.now() + MIN_GAP_MS);
+        continue;
+      }
+      if (!st && attempt < 2) {
+        await sleep(700 * (attempt + 1));
+        nextSlot = Math.max(nextSlot, Date.now() + MIN_GAP_MS);
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+
+// Caché corta de GET. Guarda la promesa: dos pantallas que piden lo mismo comparten una petición.
+const cache = new Map(); // url -> { t, p }
+function cachedText(url, ttl = 120000) {
+  const hit = cache.get(url);
+  if (hit && Date.now() - hit.t < ttl) return hit.p;
+  const p = rawText(url).catch((e) => { cache.delete(url); throw e; });
+  cache.set(url, { t: Date.now(), p });
+  if (cache.size > 150) cache.delete(cache.keys().next().value);
+  return p;
+}
+async function getPage(url, ttl) {
+  const html = await cachedText(url, ttl);
+  return { html, doc: new DOMParser().parseFromString(html, 'text/html') };
+}
+async function getHtml(url, ttl) { return (await getPage(url, ttl)).doc; }
+
 /* ---------- FILTROS (los mismos que tiene la web en /catalogo) ---------- */
-// Parámetro de URL que usa la web para cada filtro: /catalogo?genre=accion&status=emision&category=tv-anime&page=2
+// /catalogo?genre=accion&status=emision&category=tv-anime&page=2
 const FILTER_PARAM = { genre: 'genre', type: 'category', status: 'status' };
 
 const slugify = (s) =>
   s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[()]/g, '').trim().replace(/\s+/g, '-');
 
-// Géneros tal como los muestra la web. El valor (v) es el "slug" de la URL.
-// Si algún género no devuelve resultados, corrige aquí su slug: { v: 'slug-real', t: 'Nombre' }
+// Géneros tal como los muestra la web. Si alguno no devuelve resultados, corrige su slug aquí.
 const GENRE_NAMES = [
   'Acción', 'Antropomórfico', 'Artes Marciales', 'Aventura', 'Carreras', 'Ciencia Ficción', 'Comedia',
   'Deportes', 'Detectives', 'Drama', 'Elenco adulto', 'Escolares', 'Espacial', 'Fantasía', 'Gastronomía',
@@ -37,14 +86,15 @@ const FILTERS = [
 ];
 
 const isStaticAsset = (u) => /\.(js|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|map)(\?|$)/i.test(String(u || ''));
-
 const isNotFound = (e) => !!e && (e.status === 404 || /\b404\b/.test(String(e.message || '')));
 
 /* ---------- SERVIDORES ---------- */
+// Mp4upload y HLS primero. Se añadieron hosts nuevos de AnimeAV1 (vidguard, streamhg, vidazo) a Streamwish/VidHide.
 const FAST_SERVERS = [
   { priority: 0, name: 'Mp4upload', match: /mp4upload/i, type: 'embed' },
   { priority: 1, name: 'HLS', match: /zilla-networks/i, type: 'embed' },
-  { priority: 2, name: 'Streamwish', match: /(streamwish|wishembed|hglink|swiftplayers|alions|filelions|vidhide|dhtpre|hlswish)/i, type: 'embed' },
+  { priority: 2, name: 'Streamwish', match: /(streamwish|wishembed|hglink|swiftplayers|alions|filelions|vidhide|dhtpre|hlswish|streamhg|vidazo|earnvids)/i, type: 'embed' },
+  { priority: 3, name: 'VidGuard', match: /(vidguard|vgfplay|vgembed|listeamed|bembed)/i, type: 'embed' },
   { priority: 5, name: 'Okru', match: /(ok\.ru|od\.sdk|okcdn)/i, type: 'embed' },
   { priority: 6, name: 'YourUpload', match: /yourupload/i, type: 'embed' },
   { priority: 7, name: 'Filemoon', match: /(filemoon|moonplayer|kerapoxy)/i, type: 'embed' },
@@ -52,16 +102,17 @@ const FAST_SERVERS = [
   { priority: 9, name: 'Doodstream', match: /(dood|ds2play|d0000d|do7go)/i, type: 'embed' }
 ];
 
-// Si el host no se reconoce, se usa el nombre que la web le pone al servidor (si está en esta lista)
 const NAMED_SERVERS = {
-  mp4upload: 0, hls: 1, streamwish: 2, okru: 5, yourupload: 6,
+  mp4upload: 0, hls: 1, streamwish: 2, vidguard: 3, okru: 5, yourupload: 6,
   filemoon: 7, streamtape: 8, doodstream: 9
+};
+const NAMED_LABEL = {
+  mp4upload: 'Mp4upload', hls: 'HLS', streamwish: 'Streamwish', vidguard: 'VidGuard', okru: 'Okru',
+  yourupload: 'YourUpload', filemoon: 'Filemoon', streamtape: 'Streamtape', doodstream: 'Doodstream'
 };
 
 const BLOCKED_SERVERS = [
-  // Mega no carga en la app: fuera
   /(mega\.nz|mega\.io|mega\.co\.nz)/i,
-  // No cargan en la app: fuera (UPNShare, Byse, Voe)
   /(upnshare|upns\.pro|upn\.one|uns\.bio)/i,
   /\/\/[a-z0-9.-]*byse[a-z0-9-]*\.[a-z]{2,}/i,
   /\/\/(?:[a-z0-9-]+\.)*voe(?:-[a-z0-9-]+)?\.[a-z]{2,}(?:[\/:?#]|$)/i,
@@ -71,44 +122,25 @@ const BLOCKED_SERVERS = [
 function classifyFastServer(rawUrl, nameHint) {
   const url = String(rawUrl || '').trim();
   if (!url || !/^https?:\/\//i.test(url)) return null;
-
-  for (const blocked of BLOCKED_SERVERS) {
-    if (blocked.test(url)) return null;
-  }
+  for (const blocked of BLOCKED_SERVERS) if (blocked.test(url)) return null;
 
   for (const srv of FAST_SERVERS) {
-    if (srv.match.test(url)) {
-      return {
-        priority: srv.priority,
-        label: srv.name,
-        url,
-        type: srv.type
-      };
-    }
+    if (srv.match.test(url)) return { priority: srv.priority, label: srv.name, url, type: srv.type };
   }
-
-  if (/\.m3u8(\?|$)/i.test(url)) {
-    return { priority: 1, label: 'HLS Rápido', url, type: 'hls' };
-  }
-
+  if (/\.m3u8(\?|$)/i.test(url)) return { priority: 1, label: 'HLS Rápido', url, type: 'hls' };
   if (/\.mp4(\?|$)/i.test(url) && !/(thumb|poster|preview|cover|ads|promo|sample)/i.test(url)) {
     return { priority: 0, label: 'MP4 Rápido', url, type: 'mp4' };
   }
 
-  // Host desconocido pero la web lo llama con un nombre conocido (UPNShare, Byse, Voe...)
+  // Host desconocido pero la web lo llama con un nombre conocido
   const hint = String(nameHint || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   if (hint && Object.prototype.hasOwnProperty.call(NAMED_SERVERS, hint) && !/\.(js|css|png|jpe?g|gif|webp|svg|ico|woff2?)(\?|$)/i.test(url)) {
-    const nm = Object.keys(NAMED_SERVERS).find((k) => k === hint);
-    const label = { mp4upload: 'Mp4upload', hls: 'HLS', streamwish: 'Streamwish', okru: 'Okru',
-      yourupload: 'YourUpload', filemoon: 'Filemoon', streamtape: 'Streamtape', doodstream: 'Doodstream' }[nm];
-    return { priority: NAMED_SERVERS[nm], label, url, type: hint === 'hls' && /\.m3u8/i.test(url) ? 'hls' : 'embed' };
+    return { priority: NAMED_SERVERS[hint], label: NAMED_LABEL[hint], url, type: hint === 'hls' && /\.m3u8/i.test(url) ? 'hls' : 'embed' };
   }
-
   return null;
 }
 
-
-// Texto de contexto (atributos, clases y texto corto del elemento y sus padres) para que la app detecte "sub" / "latino" / "español"
+// Texto de contexto para detectar "sub" / "latino" / "español"
 function ctxLang(el) {
   let t = '';
   let n = el;
@@ -124,23 +156,18 @@ function ctxLang(el) {
   return t;
 }
 
-function pickText(doc, selectors) {
+function pickText(root, selectors) {
   for (const sel of selectors) {
-    const el = doc.querySelector(sel);
-    if (el && el.textContent && el.textContent.trim()) {
-      return el.textContent.trim();
-    }
+    const el = root.querySelector(sel);
+    if (el && el.textContent && el.textContent.trim()) return el.textContent.trim();
   }
   return '';
 }
-
-function pickAttr(doc, selectors, attr) {
+function pickAttr(root, selectors, attr) {
   for (const sel of selectors) {
-    const el = doc.querySelector(sel);
+    const el = root.querySelector(sel);
     const val = el ? el.getAttribute(attr) : '';
-    if (val && val.trim()) {
-      return val.trim();
-    }
+    if (val && val.trim()) return val.trim();
   }
   return '';
 }
@@ -159,66 +186,44 @@ function imgUrl(img, baseUrl) {
 
 function parseCardList(doc, baseUrl) {
   const cardSelectors = [
-    'article',
-    '.anime-card',
-    // AnimeAV1 usa /media/ para las fichas del catálogo (no /anime/).
-    '.grid a[href*="/media/"]',
-    'a[href*="/media/"]',
-    // Compatibilidad con versiones antiguas del sitio.
-    '.grid a[href*="/anime/"]',
-    'a[href*="/anime/"]'
+    'article', '.anime-card',
+    '.grid a[href*="/media/"]', 'a[href*="/media/"]',
+    '.grid a[href*="/anime/"]', 'a[href*="/anime/"]'
   ];
-
   let cards = [];
   for (const sel of cardSelectors) {
     const found = Array.from(doc.querySelectorAll(sel));
-    if (found.length > 0) {
-      cards = found;
-      break;
-    }
+    if (found.length > 0) { cards = found; break; }
   }
 
   const seen = new Set();
   const items = [];
-
   for (const card of cards) {
     const link = card.matches('a')
       ? card
-      : card.querySelector('a[href*="/media/"]') ||
-        card.querySelector('a[href*="/anime/"]') ||
-        card.querySelector('a');
+      : card.querySelector('a[href*="/media/"]') || card.querySelector('a[href*="/anime/"]') || card.querySelector('a');
     const href = link ? link.getAttribute('href') || '' : '';
     if (!href || href === '#' || href.startsWith('javascript:')) continue;
 
     const absUrl = api.abs(href, baseUrl);
+    // Solo fichas (/media/slug), no episodios (/media/slug/3)
+    let path = '';
+    try { path = new URL(absUrl).pathname; } catch (_) {}
+    if (/^\/media\/[^/]+\/\d/.test(path)) continue;
     if (seen.has(absUrl)) continue;
     seen.add(absUrl);
 
     const img = card.querySelector('img');
     const cover = imgUrl(img, baseUrl);
-
     const title = (
       card.querySelector('h2, h3, h4, .title, .anime-title')?.textContent ||
-      img?.getAttribute('alt') ||
-      link?.getAttribute('title') ||
-      link?.textContent ||
-      ''
+      img?.getAttribute('alt') || link?.getAttribute('title') || link?.textContent || ''
     ).trim();
-
     if (!title) continue;
 
-    const sub = (
-      card.querySelector('.type, .badge, .meta, .sub, span')?.textContent || ''
-    ).trim();
-
-    items.push({
-      title,
-      cover,
-      url: absUrl,
-      sub: sub && sub !== title ? sub : undefined
-    });
+    const sub = (card.querySelector('.type, .badge, .meta, .sub, span')?.textContent || '').trim();
+    items.push({ title, cover, url: absUrl, sub: sub && sub !== title ? sub : undefined });
   }
-
   return items;
 }
 
@@ -226,39 +231,30 @@ function extractEpisodes(doc, htmlText, animeUrl) {
   const episodes = [];
   const seenUrls = new Set();
   const seenNumbers = new Set();
-
-  const animeSlug = animeUrl
-    .replace(/^https?:\/\/[^/]+/i, '')
-    .replace(/\/+$/, '')
-    .split('/')
-    .pop() || '';
+  const base = animeUrl.replace(/\/+$/, '');
+  const animeSlug = base.split('/').pop() || '';
 
   const addEpisode = (number, title, epUrl) => {
     const num = Number(number);
     if (!Number.isFinite(num) || num < 0) return; // el episodio 0 existe (películas, especiales)
-    const cleanUrl = epUrl ? api.abs(epUrl, animeUrl) : `${animeUrl.replace(/\/+$/, '')}/episodio-${num}`;
+    // URL real de AnimeAV1: /media/<slug>/<n>
+    const cleanUrl = epUrl ? api.abs(epUrl, animeUrl) : `${base}/${num}`;
     if (seenUrls.has(cleanUrl) && seenNumbers.has(num)) return;
     seenUrls.add(cleanUrl);
     seenNumbers.add(num);
-    episodes.push({
-      number: num,
-      title: (title || `Episodio ${num}`).trim(),
-      url: cleanUrl
-    });
+    episodes.push({ number: num, title: (title || `Episodio ${num}`).trim(), url: cleanUrl });
   };
 
-  const allLinks = Array.from(doc.querySelectorAll('a[href]'));
-  for (const a of allLinks) {
+  for (const a of Array.from(doc.querySelectorAll('a[href]'))) {
     const href = (a.getAttribute('href') || '').trim();
     if (!href || href === '#' || href.startsWith('javascript:')) continue;
-
     const text = (a.textContent || '').replace(/\s+/g, ' ').trim();
+
     const looksLikeEp =
       /\/(episodio|ep|ver|watch|capitulo|cap)[\/-]/i.test(href) ||
       /-(episodio|ep|capitulo|cap)-\d+/i.test(href) ||
       (animeSlug && href.includes(animeSlug) && /\/\d+\/?$/.test(href)) ||
       /^(episodio|ep\.?|cap\.?|capítulo)\s*\d+/i.test(text);
-
     if (!looksLikeEp) continue;
 
     const numMatch =
@@ -266,69 +262,35 @@ function extractEpisodes(doc, htmlText, animeUrl) {
       href.match(/\/(\d+(?:\.\d+)?)\/?$/) ||
       text.match(/(?:episodio|ep\.?|cap\.?|capítulo)\s*(\d+(?:\.\d+)?)/i) ||
       text.match(/\b(\d+(?:\.\d+)?)\b/);
-
-    if (numMatch) {
-      addEpisode(
-        numMatch[1],
-        text || `Episodio ${numMatch[1]}`,
-        href
-      );
-    }
+    if (numMatch) addEpisode(numMatch[1], text || `Episodio ${numMatch[1]}`, href);
   }
 
-  const dataEls = Array.from(
-    doc.querySelectorAll('[data-episode], [data-ep], [data-href], [data-url]')
-  );
-  for (const el of dataEls) {
+  for (const el of Array.from(doc.querySelectorAll('[data-episode], [data-ep], [data-href], [data-url]'))) {
     const epAttr = el.getAttribute('data-episode') || el.getAttribute('data-ep') || '';
     const hrefAttr = el.getAttribute('data-href') || el.getAttribute('data-url') || '';
     const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
-
     const numMatch =
       epAttr.match(/(\d+(?:\.\d+)?)/) ||
       hrefAttr.match(/(?:episodio|ep|cap)[-_\/](\d+(?:\.\d+)?)/i) ||
       txt.match(/(?:episodio|ep\.?|cap\.?)\s*(\d+(?:\.\d+)?)/i);
-
-    if (numMatch) {
-      addEpisode(
-        numMatch[1],
-        txt || `Episodio ${numMatch[1]}`,
-        hrefAttr || undefined
-      );
-    }
+    if (numMatch) addEpisode(numMatch[1], txt || `Episodio ${numMatch[1]}`, hrefAttr || undefined);
   }
 
-  // Pasada directa: cualquier /media/<slug>/<n> que aparezca en el HTML (incluye el episodio 0 de las películas)
-  if (episodes.length === 0 && htmlText && animeSlug) {
+  // Pasada directa: cualquier /media/<slug>/<n> en el HTML (incluye el episodio 0 de las películas)
+  if (htmlText && animeSlug) {
     const esc = animeSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp('/media/' + esc + '/(\\d+(?:\\.\\d+)?)(?![\\d.])', 'g');
     let mm;
-    while ((mm = re.exec(htmlText.replace(/\\\//g, '/')))) {
-      addEpisode(mm[1], `Episodio ${mm[1]}`, `${animeUrl.replace(/\/+$/, '')}/${mm[1]}`);
-    }
+    while ((mm = re.exec(htmlText.replace(/\\\//g, '/')))) addEpisode(mm[1], `Episodio ${mm[1]}`, `${base}/${mm[1]}`);
   }
 
-  if (episodes.length === 0 && htmlText) {
-    const cleanHtml = htmlText.replace(/\\\//g, '/');
-    const urlMatches = cleanHtml.match(/https?:\/\/[^\s"'<>]+\/(?:episodio|ep|ver|watch)[\/-][^\s"'<>]+/gi) || [];
-    for (const u of urlMatches) {
-      const m = u.match(/(?:episodio|ep|ver|watch)[-_\/](\d+(?:\.\d+)?)/i);
-      if (m) {
-        addEpisode(m[1], `Episodio ${m[1]}`, u);
-      }
-    }
-  }
-
+  // Respaldo por cuenta declarada: solo si no hay ningún enlace real. URL real /media/slug/N.
   if (episodes.length === 0) {
     const bodyText = doc.body ? doc.body.textContent || '' : '';
     const countMatch = bodyText.match(/(?:episodios?|capítulos?|capitulos?)\s*[:\-]?\s*(\d{1,4})\b/i);
     if (countMatch) {
       const total = Number(countMatch[1]);
-      if (total > 0 && total <= 200) {
-        for (let i = 1; i <= total; i++) {
-          addEpisode(i, `Episodio ${i}`, `${animeUrl.replace(/\/+$/, '')}/episodio-${i}`);
-        }
-      }
+      if (total > 0 && total <= 200) for (let i = 1; i <= total; i++) addEpisode(i, `Episodio ${i}`, `${base}/${i}`);
     }
   }
 
@@ -350,16 +312,13 @@ function dayOf(text) {
 function scheduleCard(a, baseUrl) {
   let u;
   try { u = new URL(api.abs(a.getAttribute('href') || '', baseUrl)); } catch (_) { return null; }
-  if (!/^\/media\/[^/]+\/?$/.test(u.pathname)) return null; // solo fichas de anime, no episodios
+  if (!/^\/media\/[^/]+\/?$/.test(u.pathname)) return null;
   const box = a.closest('article, li') || a;
   const img = a.querySelector('img') || box.querySelector('img');
   const title = (
     a.querySelector('h2, h3, h4, .title')?.textContent ||
     box.querySelector('h2, h3, h4, .title')?.textContent ||
-    img?.getAttribute('alt') ||
-    a.getAttribute('title') ||
-    a.textContent ||
-    ''
+    img?.getAttribute('alt') || a.getAttribute('title') || a.textContent || ''
   ).replace(/\s+/g, ' ').trim();
   if (!title) return null;
   const raw = img ? img.getAttribute('data-src') || img.getAttribute('src') || '' : '';
@@ -376,7 +335,6 @@ function parseSchedule(doc, baseUrl) {
   const result = () =>
     WEEK.filter((d) => byDay[d] && byDay[d].length).map((d) => ({ day: WEEK_LABEL[d], items: byDay[d] }));
 
-  // A) pestañas que apuntan a su panel (aria-controls, href="#id" o data-target)
   doc.querySelectorAll('[role="tab"], [data-day], [data-tab], a[href^="#"], button').forEach((tab) => {
     const day = dayOf(tab.textContent);
     if (!day) return;
@@ -386,7 +344,6 @@ function parseSchedule(doc, baseUrl) {
   });
   if (Object.keys(byDay).length >= 2) return result();
 
-  // B) encabezados de día seguidos de sus tarjetas, en orden de documento
   Object.keys(byDay).forEach((k) => delete byDay[k]);
   let current = '';
   doc.body.querySelectorAll('*').forEach((el) => {
@@ -398,7 +355,6 @@ function parseSchedule(doc, baseUrl) {
   });
   if (Object.keys(byDay).length >= 2) return result();
 
-  // C) un contenedor con 7 paneles (lunes → domingo)
   Object.keys(byDay).forEach((k) => delete byDay[k]);
   for (const el of Array.from(doc.body.querySelectorAll('*'))) {
     if (el.children.length !== 7) continue;
@@ -413,7 +369,6 @@ function parseSchedule(doc, baseUrl) {
 /* ---------- HORARIO: lectura de JSON y descubrimiento de la API ---------- */
 const JS_DAYS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
 
-// Decodifica el formato "devalue" que usa SvelteKit en /__data.json
 function devalueDecode(arr) {
   const memo = new Map();
   const rev = (i) => {
@@ -474,7 +429,6 @@ function animeItem(o, baseUrl) {
   return { title, cover: cover ? api.abs(cover, baseUrl) : '', url };
 }
 
-// Busca en un JSON los animes agrupados por día (claves "lunes"… o campos de día/fecha)
 function scheduleFromJson(root, baseUrl) {
   const byDay = {};
   const push = (day, item) => {
@@ -485,7 +439,6 @@ function scheduleFromJson(root, baseUrl) {
   const finish = () =>
     WEEK.filter((d) => byDay[d] && byDay[d].length).map((d) => ({ day: WEEK_LABEL[d], items: byDay[d] }));
 
-  // 1) objeto con claves de día: { lunes: [...], martes: [...] }
   const keyed = (node, depth) => {
     if (!node || typeof node !== 'object' || depth > 5) return false;
     if (!Array.isArray(node)) {
@@ -506,7 +459,6 @@ function scheduleFromJson(root, baseUrl) {
     Object.keys(byDay).forEach((k) => delete byDay[k]);
   }
 
-  // 2) entradas con un campo de día u hora de emisión
   const entries = [];
   const walk = (node, depth) => {
     if (!node || typeof node !== 'object' || depth > 7) return;
@@ -536,7 +488,6 @@ function scheduleFromJson(root, baseUrl) {
   return finish();
 }
 
-// Rutas de API que aparecen en la página y en los scripts de la ruta (SvelteKit)
 async function discoverEndpoints(html, doc, pageUrl) {
   const found = [];
   const add = (u) => {
@@ -555,7 +506,7 @@ async function discoverEndpoints(html, doc, pageUrl) {
   const re2 = /["'`]((?:https?:\/\/[a-z0-9.-]*animeav1[a-z0-9.-]*)?\/(?:(?:api|ajax)\/[A-Za-z0-9_\-\/.?=&%]*|[A-Za-z0-9_\-\/]*(?:horario|schedule|calendar)[A-Za-z0-9_\-\/.?=&%]*))["'`]/g;
   for (const s of srcs.slice(0, 10)) {
     try {
-      const js = await api.text(api.abs(s, pageUrl));
+      const js = await cachedText(api.abs(s, pageUrl), 10 * 60 * 1000);
       let mm;
       while ((mm = re2.exec(js))) add(mm[1]);
     } catch (_) {}
@@ -563,55 +514,57 @@ async function discoverEndpoints(html, doc, pageUrl) {
   return { found, srcs };
 }
 
+// Horario cacheado en memoria (5 min): latest(page>1) ya no lo vuelve a pedir
+let scheduleCacheAt = 0;
+let scheduleCache = null;
+
 return {
   id: 'animeav1',
   name: 'AnimeAV1',
-  version: 10,
+  version: 11,
   baseUrl: BASE_URL,
 
   filters: FILTERS,
 
   async home(page = 1) {
     try {
-      const url = api.abs(`/catalogo?page=${page}`, BASE_URL);
-      const doc = await api.html(url);
+      const doc = await getHtml(api.abs(`/catalogo?page=${page}`, BASE_URL));
       return parseCardList(doc, BASE_URL);
     } catch (e) {
-      if (page > 1 && isNotFound(e)) return []; // ya no hay más páginas
+      if (page > 1 && isNotFound(e)) return [];
       throw e;
     }
   },
 
   // Animes en emisión agrupados por día de la semana
   async schedule() {
+    if (scheduleCache && Date.now() - scheduleCacheAt < 5 * 60 * 1000) return scheduleCache;
+
     const url = api.abs('/horario', BASE_URL);
-    const html = await api.text(url);
-    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const { html, doc } = await getPage(url, 5 * 60 * 1000);
 
-    // 1) si la página ya trae las tarjetas
     const direct = parseSchedule(doc, url);
-    if (direct.length >= 2) return direct;
+    if (direct.length >= 2) { scheduleCache = direct; scheduleCacheAt = Date.now(); return direct; }
 
-    // 2) la página las carga con JS: buscar la API en la página y en sus scripts
     const { found, srcs } = await discoverEndpoints(html, doc, url);
     const defaults = ['/horario/__data.json', '/api/horario', '/api/schedule', '/api/schedules', '/api/calendar'].map((p) => api.abs(p, BASE_URL));
     const tried = [];
     for (const ep of found.concat(defaults).filter((v, i, a) => a.indexOf(v) === i).slice(0, 14)) {
       const short = ep.replace(BASE_URL, '');
       try {
-        const text = await api.text(ep, { headers: { Accept: 'application/json' } });
+        const text = await cachedText(ep, 5 * 60 * 1000);
         let data;
         try { data = JSON.parse(text); } catch (_) { tried.push(short + ' (no JSON)'); continue; }
         if (data && Array.isArray(data.nodes)) {
           for (const node of data.nodes) {
             if (node && Array.isArray(node.data)) {
               const r = scheduleFromJson(devalueDecode(node.data), BASE_URL);
-              if (r.length >= 2) return r;
+              if (r.length >= 2) { scheduleCache = r; scheduleCacheAt = Date.now(); return r; }
             }
           }
         }
         const r = scheduleFromJson(data, BASE_URL);
-        if (r.length >= 2) return r;
+        if (r.length >= 2) { scheduleCache = r; scheduleCacheAt = Date.now(); return r; }
         tried.push(short + ' (sin días)');
       } catch (e) {
         tried.push(short + ' (' + (e && e.status ? e.status : 'error') + ')');
@@ -620,8 +573,7 @@ return {
     throw new Error('probé: ' + (tried.join(' | ') || '-') + ' · scripts: ' + srcs.slice(0, 3).join(' | '));
   },
 
-  // Episodios recién publicados (sección "Recientemente Actualizado" de la portada), en orden de salida
-  // page 1 = lo recién publicado en la portada. page 2, 3... = animes del día anterior, antepenúltimo... (según /horario)
+  // Episodios recién publicados (portada). page 2, 3... = día anterior, etc. (según /horario)
   async latest(page = 1) {
     const p = Math.max(1, Number(page) || 1);
     if (p > 1) {
@@ -633,9 +585,9 @@ return {
       const entry = days.find((x) => x.day === label);
       return entry ? entry.items.map((it) => Object.assign({}, it, { note: label })) : [];
     }
+
     const url = api.abs('/', BASE_URL);
-    const html = await api.text(url);
-    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const { doc } = await getPage(url);
     const epInfo = (a) => {
       const h = a.getAttribute('href') || '';
       if (h.includes('#')) return null;
@@ -651,13 +603,10 @@ return {
       const info = epInfo(a);
       if (!info || seen.has(info.full)) return;
 
-      // tarjeta: sube mientras el contenedor solo tenga este episodio
       let box = a;
       for (let i = 0; i < 4 && box.parentElement; i++) {
         const parent = box.parentElement;
-        const others = Array.from(parent.querySelectorAll('a[href*="/media/"]'))
-          .map(epInfo)
-          .filter((x) => x && x.full !== info.full);
+        const others = Array.from(parent.querySelectorAll('a[href*="/media/"]')).map(epInfo).filter((x) => x && x.full !== info.full);
         if (others.length) break;
         box = parent;
       }
@@ -676,7 +625,7 @@ return {
       seen.add(info.full);
       out.push({
         title,
-        // la miniatura del episodio (thumbnails/ID) y la portada (covers/ID) comparten el mismo ID
+        // miniatura (thumbnails/ID) y portada (covers/ID) comparten el mismo ID
         cover: raw ? api.abs(raw.replace('/thumbnails/', '/covers/'), url) : '',
         url: api.abs('/media/' + info.slug, BASE_URL),
         note: 'Episodio ' + info.ep,
@@ -688,8 +637,6 @@ return {
 
   async search(query, page = 1, filters = {}) {
     const q = (query || '').trim();
-
-    // Filtros elegidos -> parámetros de la URL (género, tipo, estado)
     const params = [];
     for (const id of Object.keys(FILTER_PARAM)) {
       const sel = filters && filters[id];
@@ -701,7 +648,7 @@ return {
       const qs = params.slice();
       if (q) qs.push(`${searchKey}=${encodeURIComponent(q)}`);
       qs.push(`page=${page}`);
-      const doc = await api.html(api.abs(`/catalogo?${qs.join('&')}`, BASE_URL));
+      const doc = await getHtml(api.abs(`/catalogo?${qs.join('&')}`, BASE_URL));
       return parseCardList(doc, BASE_URL);
     };
 
@@ -710,19 +657,17 @@ return {
       if (items.length > 0 || !q || page > 1) return items;
       return await load('q');
     } catch (e) {
-      if (page > 1 && isNotFound(e)) return []; // ya no hay más páginas
+      if (page > 1 && isNotFound(e)) return [];
       throw e;
     }
   },
 
   async details(url) {
     const absUrl = api.abs(url, BASE_URL);
-    const htmlText = await api.text(absUrl);
-    const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+    const { html: htmlText, doc } = await getPage(absUrl);
 
     const title = pickText(doc, ['h1', '.anime-title', 'header h1', 'main h1']);
 
-    // Portada: og:image o la primera imagen que no sea el logo del sitio
     const goodImg = (u) => !!u && !/^data:/i.test(u) && !/logo|favicon|placeholder/i.test(u);
     const imgCandidates = [pickAttr(doc, ['meta[property="og:image"]'], 'content')].concat(
       Array.from(doc.querySelectorAll('.poster img, .cover img, article img, main img, img')).map(
@@ -732,66 +677,53 @@ return {
     const coverRaw = imgCandidates.find(goodImg) || '';
     const cover = coverRaw ? api.abs(coverRaw, absUrl) : '';
 
-    const bannerRaw = pickAttr(
-      doc,
-      ['.banner img', '.backdrop img', '.cover-bg img'],
-      'src'
-    );
+    const bannerRaw = pickAttr(doc, ['.banner img', '.backdrop img', '.cover-bg img'], 'src');
     const banner = bannerRaw ? api.abs(bannerRaw, absUrl) : undefined;
 
-    const description = pickText(doc, [
-      '.synopsis',
-      '.description',
-      '[class*="synopsis"]',
-      '[class*="description"]',
-      'p'
-    ]);
+    // Bloque de la ficha: año y géneros se leen solo de aquí (no del menú ni del footer)
+    const info =
+      doc.querySelector('.anime-info, .media-info, article, main, .entry-content') ||
+      doc.body || doc.documentElement;
 
-    const genres = Array.from(
-      doc.querySelectorAll('a[href*="/catalogo?genre="], a[href*="genre="], .genres a, .genre')
-    )
-      .map((el) => (el.textContent || '').trim())
-      .filter(Boolean);
+    const description = pickText(info, ['.synopsis', '.description', '[class*="synopsis"]', '[class*="description"]', 'p']);
 
-    const metaText = doc.body ? doc.body.textContent || '' : '';
-    const yearMatch = metaText.match(/\b(19\d\d|20\d\d)\b/);
+    let genreEls = Array.from(info.querySelectorAll('a[href*="/catalogo?genre="], a[href*="genre="], .genres a, .genre'));
+    if (genreEls.length === 0) {
+      genreEls = Array.from(doc.querySelectorAll('a[href*="genre="], .genres a, .genre'))
+        .filter((el) => !el.closest('header, nav, footer, .header, .footer, .menu, .navbar'));
+    }
+    const genres = genreEls.map((el) => (el.textContent || '').trim()).filter(Boolean);
+
+    const infoText = (info.textContent || '').replace(/\s+/g, ' ');
+    const yearMatch =
+      infoText.match(/(?:Emitido|Estreno|Año|Aired|Fecha)[^0-9]{0,30}(19\d\d|20\d\d)/i) ||
+      infoText.match(/\b(19\d\d|20\d\d)\b/);
     const year = yearMatch ? Number(yearMatch[1]) : undefined;
 
     let status;
-    if (/en emisión/i.test(metaText)) {
-      status = 'En emisión';
-    } else if (/finalizado|completado/i.test(metaText)) {
-      status = 'Finalizado';
-    }
+    if (/en emisión/i.test(infoText)) status = 'En emisión';
+    else if (/finalizado|completado/i.test(infoText)) status = 'Finalizado';
+    else if (/pr[oó]ximamente/i.test(infoText)) status = 'Próximamente';
 
     let episodes = extractEpisodes(doc, htmlText, absUrl);
 
-    // Último recurso: la ficha no enseña la lista pero la página del episodio existe (películas, OVAs, especiales)
+    // Último recurso: la ficha no enseña la lista pero la página del episodio existe (películas, OVAs)
     if (episodes.length === 0) {
       const base = absUrl.replace(/\/+$/, '');
       for (const n of [0, 1]) {
         try {
-          await api.text(`${base}/${n}`);
+          await rawText(`${base}/${n}`);
           episodes.push({ number: n, title: `Episodio ${n}`, url: `${base}/${n}` });
-        } catch (_) { /* no existe */ }
+        } catch (_) {}
       }
     }
 
-    return {
-      title,
-      cover,
-      banner,
-      description,
-      genres: [...new Set(genres)],
-      year,
-      status,
-      episodes
-    };
+    return { title, cover, banner, description, genres: [...new Set(genres)], year, status, episodes };
   },
 
   async videos(episodeUrl, ctx) {
     const absUrl = api.abs(episodeUrl, BASE_URL);
-    const html = await api.text(absUrl);
+    const html = await rawText(absUrl); // sin caché: los enlaces de los servidores caducan
     const doc = new DOMParser().parseFromString(html, 'text/html');
 
     const found = [];
@@ -799,12 +731,7 @@ return {
 
     const addSource = (rawUrl, langHint = '', nameHint = '') => {
       if (!rawUrl) return;
-      const cleaned = String(rawUrl)
-        .replace(/\\\//g, '/')
-        .replace(/\\u0026/g, '&')
-        .replace(/&amp;/g, '&')
-        .trim();
-
+      const cleaned = String(rawUrl).replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/&amp;/g, '&').trim();
       if (!cleaned || cleaned.startsWith('data:') || cleaned.startsWith('javascript:')) return;
       const full = api.abs(cleaned, absUrl);
       if (!full) return;
@@ -816,66 +743,56 @@ return {
         return;
       }
       seen.add(full);
-
       const classified = classifyFastServer(full, nameHint);
-      if (classified) {
-        classified.lang = langHint;
-        found.push(classified);
-      }
+      if (classified) { classified.lang = langHint; found.push(classified); }
     };
 
     doc.querySelectorAll('iframe').forEach((iframe) => {
       addSource(
-        iframe.getAttribute('src') ||
-        iframe.getAttribute('data-src') ||
-        iframe.getAttribute('data-lazy-src') ||
-        '',
+        iframe.getAttribute('src') || iframe.getAttribute('data-src') || iframe.getAttribute('data-lazy-src') || '',
         ctxLang(iframe)
       );
     });
 
     doc.querySelectorAll('[data-embed], [data-player], [data-src], [data-url], [data-link]').forEach((el) => {
       addSource(
-        el.getAttribute('data-embed') ||
-        el.getAttribute('data-player') ||
-        el.getAttribute('data-src') ||
-        el.getAttribute('data-url') ||
-        el.getAttribute('data-link') ||
-        '',
+        el.getAttribute('data-embed') || el.getAttribute('data-player') || el.getAttribute('data-src') ||
+        el.getAttribute('data-url') || el.getAttribute('data-link') || '',
         ctxLang(el)
       );
     });
 
     const unescaped = html.replace(/\\\//g, '/').replace(/\\u0026/g, '&');
-    // La web agrupa los servidores bajo "SUB" y "DUB": cada URL toma el último marcador que aparece antes
+
+    // La web agrupa los servidores bajo "SUB" y "DUB": cada URL toma el último marcador anterior
     const markers = [];
     const markerRe = /["']?\b(SUB|DUB)\b["']?\s*:/g;
     let mk;
     while ((mk = markerRe.exec(unescaped))) markers.push({ i: mk.index, lang: mk[1] });
     const langAt = (idx) => {
       let l = '';
-      for (const m of markers) {
-        if (m.i < idx) l = m.lang;
-        else break;
-      }
+      for (const m of markers) { if (m.i < idx) l = m.lang; else break; }
       return l;
     };
+
     const urlRe = /https?:\/\/[^\s"'<>\\]+/gi;
     let um;
     while ((um = urlRe.exec(unescaped))) {
-      // nombre del servidor que la web guarda junto a la URL: "server":"UPNShare","url":"..."
       const around = unescaped.slice(Math.max(0, um.index - 140), um.index + um[0].length + 140);
       const nm = around.match(/["'](?:server|name|label|title|provider)["']\s*:\s*["']([^"']{2,24})["']/i);
       addSource(um[0], langAt(um.index), nm ? nm[1] : '');
     }
 
-    found.sort((a, b) => a.priority - b.priority);
+    // Barrido base64: tokens que decodifican a una URL de reproductor (servidores ofuscados)
+    const b64 = unescaped.match(/["']([A-Za-z0-9+/=]{32,})["']/g) || [];
+    for (const token of b64.slice(0, 50)) {
+      const raw = token.slice(1, -1);
+      let decoded = '';
+      try { decoded = atob(raw); } catch (_) { continue; }
+      if (/^https?:\/\//i.test(decoded)) addSource(decoded, langAt(unescaped.indexOf(token)), '');
+    }
 
-    return found.map(({ label, url, type, lang }) => ({
-      label,
-      url,
-      type,
-      lang
-    }));
+    found.sort((a, b) => a.priority - b.priority);
+    return found.map(({ label, url, type, lang }) => ({ label, url, type, lang }));
   }
 };
