@@ -122,7 +122,7 @@ object AdBlock {
       var u = new URL(n.href, location.href);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
       if (AD_RE.test(u.hostname) || base(u.hostname) !== base(location.hostname)) {
-        ev.preventDefault(); ev.stopImmediatePropagation();
+        ev.preventDefault();
       }
     } catch(e) {}
   }
@@ -220,12 +220,18 @@ object AdBlock {
       var u = new URL(n.href, location.href);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
       if (AD_RE.test(u.hostname) || base(u.hostname) !== base(location.hostname)) {
-        ev.preventDefault(); ev.stopImmediatePropagation();
+        ev.preventDefault();
       }
     } catch(e) {}
   }
   document.addEventListener('click', frenar, true);
   document.addEventListener('auxclick', frenar, true);
+  // Quita el destello azul al tocar la pantalla
+  try {
+    var st = document.createElement('style');
+    st.textContent = '*{-webkit-tap-highlight-color:transparent!important}';
+    (document.head || document.documentElement).appendChild(st);
+  } catch(e) {}
 })();
 """
 }
