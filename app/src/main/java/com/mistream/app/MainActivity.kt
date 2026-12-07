@@ -118,6 +118,7 @@ class MainActivity : Activity() {
         if (savedInstanceState == null) prefs.edit().remove("modulo_sel").apply()
         Repositorio.asegurarIntegrado(prefs)
         Catalogo.actualizarInstalados(prefs)
+        leerPedidoGenero(intent)
 
         val raiz = LinearLayout(this)
         raiz.orientation = LinearLayout.VERTICAL
@@ -343,6 +344,60 @@ class MainActivity : Activity() {
         actualizar()
     }
 
+    // ---------- Tocar un género en la ficha de un anime: se abre el catálogo del módulo con ese género ----------
+    private var pendienteGenero: String? = null
+    private var pendienteModulo: String? = null
+
+    private fun leerPedidoGenero(i: Intent?) {
+        val g = i?.getStringExtra("filtro_genero") ?: return
+        pendienteGenero = g
+        pendienteModulo = i.getStringExtra("filtro_modulo")
+        i.removeExtra("filtro_genero")
+        i.removeExtra("filtro_modulo")
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        leerPedidoGenero(intent)
+        aplicarGeneroPendiente()
+    }
+
+    private fun normalizarGenero(s: String): String =
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "").lowercase().replace(Regex("[^a-z0-9]"), "")
+
+    private fun aplicarGeneroPendiente() {
+        val genero = pendienteGenero ?: return
+        if (modulosCargados.isEmpty()) return // se aplica cuando terminen de cargar los módulos
+        val modulo = pendienteModulo
+        pendienteGenero = null
+        pendienteModulo = null
+        // Se vuelve al módulo del anime (si sigue instalado)
+        if (!modulo.isNullOrEmpty() && modulo != moduloSel && modulosCargados.any { it.nombre == modulo }) {
+            moduloSel = modulo
+            prefs.edit().putString("modulo_sel", modulo).apply()
+            pModulo.text = modulo + " ▾"
+            generosSel.clear(); tiposSel.clear(); estadosSel.clear()
+        }
+        seleccion.clear()
+        pestana = 0
+        val buscado = normalizarGenero(genero)
+        val filtro = filtrosRemotos().firstOrNull { Regex("g[eé]nero|categor|genre").containsMatchIn(it.nombre.lowercase()) }
+        val opcion = filtro?.opciones?.keys?.let { claves ->
+            claves.firstOrNull { normalizarGenero(it) == buscado }
+                ?: claves.firstOrNull { val n = normalizarGenero(it); n.isNotEmpty() && (n.contains(buscado) || buscado.contains(n)) }
+        }
+        if (filtro == null || opcion == null) {
+            Toast.makeText(this, "Este módulo no tiene el género «$genero»", Toast.LENGTH_SHORT).show()
+            reconstruirFiltros()
+            actualizar()
+            return
+        }
+        seleccion[filtro.nombre] = opcion
+        aplicarSeleccion()
+    }
+
     override fun onResume() {
         super.onResume()
         CrashLog.mostrarSiHay(this)
@@ -410,6 +465,7 @@ class MainActivity : Activity() {
         pModulo.text = (moduloSel ?: "Módulos") + " ▾"
         reconstruirFiltros()
         actualizar()
+        aplicarGeneroPendiente()
     }
 
     private fun moduloPasa(item: Item): Boolean {

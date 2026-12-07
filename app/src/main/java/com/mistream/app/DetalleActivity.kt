@@ -9,7 +9,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
 import android.text.TextUtils
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -192,6 +197,7 @@ class DetalleActivity : Activity() {
         cab.orientation = LinearLayout.VERTICAL
         cab.setPadding(dp(16), dp(8), dp(16), dp(16))
         val itemActual = Repositorio.buscarItem(titulo, portada)
+        generosActuales = (generosActuales + itemActual?.generos.orEmpty()).distinct()
 
         // Portada completa (sin recortar ni desenfocar) + título y descripción
         val fila = LinearLayout(this)
@@ -318,6 +324,7 @@ class DetalleActivity : Activity() {
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(7), dp(12), dp(7))
                     background = Ui.fondo(this@DetalleActivity, Ui.ROSA, 22)
+                    setOnClickListener { abrirGenero(genero) }
                 }
                 val lp = LinearLayout.LayoutParams(-2, -2)
                 lp.rightMargin = dp(6)
@@ -614,10 +621,53 @@ class DetalleActivity : Activity() {
         }
     }
 
+    // Géneros del anime: al tocar uno se abre el catálogo del módulo filtrado por ese género
+    private var generosActuales: List<String> = emptyList()
+
     private fun ponerTextos() {
-        tvMeta.text = metaActual
-        tvMeta.visibility = if (metaActual.isEmpty()) View.GONE else View.VISIBLE
+        val meta = metaActual
+        if (meta.isEmpty()) {
+            tvMeta.text = ""
+            tvMeta.visibility = View.GONE
+        } else {
+            val sp = SpannableString(meta)
+            for (g in generosActuales) {
+                var desde = 0
+                while (desde < meta.length) {
+                    val i = meta.indexOf(g, desde, ignoreCase = true)
+                    if (i < 0) break
+                    val fin = i + g.length
+                    val okIni = i == 0 || !meta[i - 1].isLetterOrDigit()
+                    val okFin = fin == meta.length || !meta[fin].isLetterOrDigit()
+                    if (okIni && okFin) {
+                        sp.setSpan(object : ClickableSpan() {
+                            override fun onClick(widget: View) { abrirGenero(g) }
+                            override fun updateDrawState(ds: TextPaint) {
+                                ds.color = Color.parseColor("#E1E3F5")
+                                ds.isUnderlineText = true
+                            }
+                        }, i, fin, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        break
+                    }
+                    desde = i + 1
+                }
+            }
+            tvMeta.text = sp
+            tvMeta.movementMethod = LinkMovementMethod.getInstance()
+            tvMeta.highlightColor = Color.TRANSPARENT
+            tvMeta.visibility = View.VISIBLE
+        }
         tvDesc.text = if (descripcionActual.isEmpty()) "Sin descripción" else descripcionActual
+    }
+
+    private fun abrirGenero(genero: String) {
+        val modulo = moduloItem.ifEmpty { Repositorio.buscarItem(titulo, portada)?.modulo ?: "" }
+        val i = Intent(this, MainActivity::class.java)
+        i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        i.putExtra("filtro_genero", genero)
+        i.putExtra("filtro_modulo", modulo)
+        startActivity(i)
+        finish()
     }
 
     // La identidad del anime incluye el módulo para no mezclar títulos iguales de distintas fuentes.
@@ -765,6 +815,7 @@ class DetalleActivity : Activity() {
                     if (extra != null) {
                         if (extra.first.isNotEmpty()) descripcionActual = extra.first
                         if (extra.second.isNotEmpty()) {
+                            generosActuales = (generosActuales + extra.second.split(",").map { it.trim() }.filter { it.isNotEmpty() }).distinct()
                             metaActual = listOf(metaActual, extra.second)
                                 .filter { it.isNotEmpty() }.joinToString(" · ")
                         }
