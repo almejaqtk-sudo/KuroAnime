@@ -389,13 +389,24 @@ class MainActivity : Activity() {
                 ?: claves.firstOrNull { val n = normalizarGenero(it); n.isNotEmpty() && (n.contains(buscado) || buscado.contains(n)) }
         }
         if (filtro == null || opcion == null) {
-            Toast.makeText(this, "Este módulo no tiene el género «$genero»", Toast.LENGTH_SHORT).show()
-            reconstruirFiltros()
-            actualizar()
+            // El módulo no tiene ese género en sus filtros: se usa como "género extra" (búsqueda en el módulo)
+            buscarGeneroExtra(genero)
             return
         }
         seleccion[filtro.nombre] = opcion
         aplicarSeleccion()
+    }
+
+    // Género que el módulo no trae como filtro: se busca por su nombre en el módulo y además se muestran
+    // los títulos ya cargados que declaren ese género.
+    private var generoExtra: String? = null
+
+    private fun buscarGeneroExtra(genero: String) {
+        generoExtra = genero
+        seleccionar(1)
+        buscador.setText(genero)
+        handler.removeCallbacks(lanzarBusqueda)
+        iniciarBusqueda()
     }
 
     override fun onResume() {
@@ -519,11 +530,16 @@ class MainActivity : Activity() {
                     val locales = todos.filter {
                         moduloPasa(it) && it.modulo !in buscables && it.titulo.lowercase().contains(q)
                     }
-                    visibles = itemsBusqueda + locales
+                    val extra = generoExtra
+                    val porGenero = if (extra == null) emptyList() else todos.filter { item ->
+                        moduloPasa(item) && item.generos.any { normalizarGenero(it) == normalizarGenero(extra) }
+                    }
+                    visibles = (porGenero + itemsBusqueda + locales).distinctBy { it.id + "|" + it.titulo }
+                    val nombre = if (extra != null) "género $extra" else "\"$consulta\""
                     titulo.text = when {
-                        visibles.isEmpty() && cargandoBusqueda -> "Buscando \"$consulta\"..."
-                        visibles.isEmpty() -> "Sin resultados para \"$consulta\""
-                        else -> "Resultados para \"$consulta\""
+                        visibles.isEmpty() && cargandoBusqueda -> "Buscando $nombre..."
+                        visibles.isEmpty() -> "Sin resultados para $nombre"
+                        else -> if (extra != null) "Género: $extra" else "Resultados para \"$consulta\""
                     }
                 }
             }
@@ -915,6 +931,7 @@ class MainActivity : Activity() {
     private fun iniciarBusqueda() {
         val q = buscador.text.toString().trim()
         consulta = q
+        if (generoExtra != null && !q.equals(generoExtra, ignoreCase = true)) generoExtra = null
         tokenBusqueda++
         itemsBusqueda = emptyList()
         paginaBusqueda = 1
