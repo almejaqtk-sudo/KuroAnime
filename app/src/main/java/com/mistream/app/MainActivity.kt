@@ -388,14 +388,33 @@ class MainActivity : Activity() {
             claves.firstOrNull { normalizarGenero(it) == buscado }
                 ?: claves.firstOrNull { val n = normalizarGenero(it); n.isNotEmpty() && (n.contains(buscado) || buscado.contains(n)) }
         }
-        if (filtro == null || opcion == null) {
-            // El módulo no tiene ese género en sus filtros: se usa como "género extra" (búsqueda en el módulo)
+        generoDirecto = null
+        generoExtra = null
+        if (filtro == null) {
+            // El módulo no tiene filtro de género: búsqueda por nombre + títulos cargados con ese género
             buscarGeneroExtra(genero)
+            return
+        }
+        if (opcion == null) {
+            // El módulo tiene filtro de género pero no esa opción: se pide directo al sitio con el slug del género
+            val slug = slugGenero(genero)
+            if (slug.isEmpty()) { buscarGeneroExtra(genero); return }
+            generoDirecto = Pair(genero, slug)
+            seleccion[filtro.nombre] = genero
+            aplicarSeleccion()
             return
         }
         seleccion[filtro.nombre] = opcion
         aplicarSeleccion()
     }
+
+    // Género pedido que el módulo no trae en sus filtros: (nombre, slug) para probarlo directo en el sitio
+    private var generoDirecto: Pair<String, String>? = null
+
+    private fun slugGenero(s: String): String =
+        java.text.Normalizer.normalize(s.trim(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "").lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-").trim('-')
 
     // Género que el módulo no trae como filtro: se busca por su nombre en el módulo y además se muestran
     // los títulos ya cargados que declaren ese género.
@@ -642,7 +661,7 @@ class MainActivity : Activity() {
             seleccion.clear()
             generosSel.clear(); tiposSel.clear(); estadosSel.clear()
             tokenFiltro++
-            itemsFiltro = emptyList()
+            itemsFiltro = emptyList(); generoDirecto = null
             cargandoFiltro = false
             finFiltro = false
             reiniciarMas()
@@ -768,6 +787,12 @@ class MainActivity : Activity() {
                     ui.opciones.getOrPut(nombreOp) { mutableListOf() }
                         .add(Triple(m, f.clave, valor))
                 }
+                // Género que el módulo no lista: se prueba directo con su slug (/genero/<slug>, ?genre=<slug>)
+                val gd = generoDirecto
+                if (gd != null && Regex("g[eé]nero|categor|genre").containsMatchIn(f.nombre.lowercase())) {
+                    ui.opciones.getOrPut(gd.first) { mutableListOf() }
+                        .add(Triple(m, f.clave, gd.second))
+                }
             }
         }
         return mapa.values.toList()
@@ -818,10 +843,12 @@ class MainActivity : Activity() {
                 seleccion[f.nombre]?.let { nombres.indexOf(it) } ?: -1
             ) { d, which ->
                 d.dismiss()
+                if (generoDirecto?.first != nombres[which]) generoDirecto = null
                 seleccion[f.nombre] = nombres[which]
                 aplicarSeleccion()
             }
             .setNeutralButton("Limpiar") { _, _ ->
+                generoDirecto = null
                 seleccion.remove(f.nombre)
                 aplicarSeleccion()
             }
@@ -885,6 +912,15 @@ class MainActivity : Activity() {
                 cargandoFiltro = false
                 val existentes = itemsFiltro.map { it.id + "|" + it.titulo }.toSet()
                 val unicos = nuevos.filter { (it.id + "|" + it.titulo) !in existentes }
+                val gd = generoDirecto
+                if (unicos.isEmpty() && primera && itemsFiltro.isEmpty() && gd != null) {
+                    // Ese slug no existe en el sitio: se busca por nombre y por los géneros de los títulos cargados
+                    generoDirecto = null
+                    seleccion.clear()
+                    reconstruirFiltros()
+                    buscarGeneroExtra(gd.first)
+                    return@runOnUiThread
+                }
                 if (unicos.isEmpty()) {
                     finFiltro = true
                 } else {
