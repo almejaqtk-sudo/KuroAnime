@@ -161,27 +161,13 @@ class PlayerActivity : Activity() {
     // ---------- Anuncios ----------
     // Dominios de publicidad: sus peticiones se bloquean dentro del reproductor web y sus videos nunca se
     // aceptan como "video directo" del reproductor nativo.
-    private val hostsAnuncios = Regex(
-        "(doubleclick|googlesyndication|googleadservices|googletagservices|adservice|adsystem|imasdk|exoclick|exosrv|" +
-            "juicyads|trafficjunky|trafficfactory|popads|popcash|propellerads|adsterra|clickadu|hilltopads|mgid|taboola|" +
-            "outbrain|adnxs|adtng|admaven|bidgear|pubmatic|onclickmads|a-ads|magsrv|realsrv|tsyndicate|plugrush|adcash|" +
-            "adspyglass|clickaine|richads|monetag|vidoomy|ero-advertising|trafficstars|ad-delivery|adform|criteo|rubiconproject)",
-        RegexOption.IGNORE_CASE
-    )
-    private val rutaAnuncio = Regex(
-        "(^|[/._-])(ads?|adserver|adserving|advert\\w*|preroll|pre-roll|midroll|vast|vpaid|vmap|banners?|sponsor\\w*)([/._-]|$)",
-        RegexOption.IGNORE_CASE
-    )
-    private fun hostEsAnuncio(host: String?): Boolean = !host.isNullOrEmpty() && hostsAnuncios.containsMatchIn(host)
-    private fun mediaEsAnuncio(u: String): Boolean {
-        val uri = try { Uri.parse(u) } catch (e: Exception) { return false }
-        return hostEsAnuncio(uri.host) || rutaAnuncio.containsMatchIn(uri.path ?: "")
-    }
+    private fun hostEsAnuncio(host: String?): Boolean = AdBlock.hostEsAnuncio(host)
+    private fun mediaEsAnuncio(u: String): Boolean = AdBlock.urlEsAnuncio(u)
     // Videos ya descartados por ser anuncios (se comparan sin parámetros y en minúsculas)
     private val descartadosAnuncio = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private var anunciosOmitidos = 0
-    // Un episodio dura mucho más que esto; un video detectado en la web más corto es un anuncio
-    private val DURACION_MIN_EPISODIO_MS = 90_000L
+    // Los anuncios llegan a durar hasta 4 min: un video detectado en la web más corto que esto se descarta
+    private val DURACION_MIN_EPISODIO_MS = 300_000L
 
     // Se llama cuando el reproductor nativo ya sabe la duración del video que le mandó el sniffer web
     private fun revisarAnuncio() {
@@ -1207,6 +1193,7 @@ class PlayerActivity : Activity() {
         escalaWebSoportada = try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 WebViewCompat.addDocumentStartJavaScript(w, scriptEscala, setOf("*"))
+                WebViewCompat.addDocumentStartJavaScript(w, AdBlock.SCRIPT, setOf("*"))
                 true
             } else false
         } catch (e: Exception) {
@@ -1225,6 +1212,7 @@ class PlayerActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val host = request.url.host ?: return true
+                if (hostEsAnuncio(host)) return true
                 if (host == "localhost" || request.isRedirect) return false
                 return !mismoSitio(host, hostWeb)
             }
@@ -1232,17 +1220,17 @@ class PlayerActivity : Activity() {
             // Se llama desde otro hilo: aquí solo se busca el video directo que pide la página
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 // Anuncios de terceros (videos, banners, scripts): se cortan antes de cargar
-                if (!request.isForMainFrame && hostEsAnuncio(request.url.host)) {
-                    return WebResourceResponse(
-                        "text/plain", "utf-8", 204, "No Content", emptyMap(),
-                        java.io.ByteArrayInputStream(ByteArray(0))
-                    )
+                if (!request.isForMainFrame && AdBlock.debeBloquear(request)) {
+                    return AdBlock.respuestaVacia()
                 }
                 detectarDirecto(request)
                 return null
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                if (!escalaWebSoportada && url != null && url != "about:blank") {
+                    view.evaluateJavascript(AdBlock.SCRIPT, null)
+                }
                 // Busca en el HTML / <video> la URL real (hay reproductores que no la piden hasta dar play)
                 if (url != null && url != "about:blank") {
                     view.postDelayed({ escanearPagina() }, 1200)

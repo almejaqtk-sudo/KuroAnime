@@ -77,7 +77,18 @@ class EmbedActivity : Activity() {
             // Bloquea que la página nos saque a otros sitios (anuncios / redirecciones)
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val host = request.url.host ?: return true
+                if (AdBlock.hostEsAnuncio(host)) return true
                 return request.isForMainFrame && host != hostInicial
+            }
+
+            // Corta anuncios (videos, banners, scripts) antes de que carguen
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (!request.isForMainFrame && AdBlock.debeBloquear(request)) return AdBlock.respuestaVacia()
+                return null
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (url != null && url != "about:blank") view.evaluateJavascript(AdBlock.SCRIPT, null)
             }
 
             override fun onReceivedHttpError(
