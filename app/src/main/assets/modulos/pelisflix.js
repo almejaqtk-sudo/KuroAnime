@@ -2,11 +2,69 @@ const BASE_URL = 'https://pelisflix1.center';
 
 const genrePaths = new Map();
 let genresCache = null;
+let genresCacheAt = 0;
 let typeRootsCache = null;
+let typeRootsCacheAt = 0;
+const CACHE_TTL_FILTERS = 30 * 60 * 1000;
 
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
-function first(v) {
+/* ---------------- RED: cola anti-rate-limit + reintentos + caché ---------------- */
+const MIN_GAP_MS = 350;
+let nextSlot = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function rawText(url, opt) {
+  let lastErr;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const slot = Math.max(Date.now(), nextSlot);
+    nextSlot = slot + MIN_GAP_MS;
+    if (slot > Date.now()) await sleep(slot - Date.now());
+    try {
+      return await api.text(url, opt);
+    } catch (e) {
+      lastErr = e;
+      const st = e && e.status;
+      if ((st === 403 || st === 429 || st === 503) && attempt < 4) {
+        await sleep(1200 * (attempt + 1));
+        nextSlot = Math.max(nextSlot, Date.now() + MIN_GAP_MS);
+        continue;
+      }
+      if (!st && attempt < 2) {
+        await sleep(700 * (attempt + 1));
+        nextSlot = Math.max(nextSlot, Date.now() + MIN_GAP_MS);
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+
+// Caché corta de GET. Guarda la promesa: dos pantallas que piden lo mismo comparten una petición.
+const cache = new Map(); // url -> { t, p }
+function cachedText(url, ttl = 120000) {
+  const hit = cache.get(url);
+  if (hit && Date.now() - hit.t < ttl) return hit.p;
+  const p = rawText(url).catch((e) => { cache.delete(url); throw e; });
+  cache.set(url, { t: Date.now(), p });
+  if (cache.size > 150) cache.delete(cache.keys().next().value);
+  return p;
+}
+
+// Devuelve { doc, html } de una sola descarga
+async function getPage(url, ttl) {
+  const html = await cachedText(url, ttl);
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  return { doc, html };
+}
+async function getHtml(url, ttl) { return (await getPage(url, ttl)).doc; }
+async function getJson(url) {
+  const txt = await rawText(url, { headers: { Accept: 'application/json, */*' } });
+  return JSON.parse(txt);
+}
+
+function firstVal(v) {
   if (Array.isArray(v)) {
     const x = v.find(Boolean);
     return x ? String(x) : '';
@@ -47,7 +105,7 @@ function isJunkUrl(url) {
   );
 }
 
-const PLAYER_HOSTS = /(streamwish|hglink|vidhide|filemoon|mp4upload|ok\.ru|yourupload|streamtape|dood|voe\.sx|mixdrop|upstream|lulustream|uqload|streamlare|sbembed|streamsb|fembed|vidguard|vgfplay|embedwish|wishembed|filelions|vembed|netu|waaw|hqq|mega\.nz|mediafire\.com|drive\.google\.com|1fichier\.com)/i;
+const PLAYER_HOSTS = /(streamwish|hglink|vidhide|filemoon|mp4upload|ok\.ru|yourupload|streamtape|dood|voe\.sx|voe|mixdrop|upstream|lulustream|uqload|streamlare|sbembed|streamsb|fembed|vidguard|vgfplay|embedwish|wishembed|filelions|vembed|netu|waaw|hqq|mega\.nz|mediafire\.com|drive\.google\.com|1fichier\.com)/i;
 
 function isPlayerUrl(url) {
   if (!url || isJunkUrl(url)) return false;
@@ -55,6 +113,24 @@ function isPlayerUrl(url) {
   return /\.(?:m3u8|mp4)(?:\?|$)|\/(?:embed|e|player|v|f|d|watch)(?:[\/?-]|$)|[?&](?:trembed|embed|player|source)=/i.test(
     url
   );
+}
+
+// Orden de servidores: primero los que mejor reproduce la app. Ajusta según tus extractores.
+const SERVER_RANK = [
+  /streamwish|hglink|embedwish|wishembed|vidhide|filelions/i,
+  /filemoon/i,
+  /voe/i,
+  /mp4upload/i,
+  /streamtape/i,
+  /dood/i,
+  /ok\.ru|yourupload/i,
+  /mixdrop|upstream|uqload|lulustream/i
+];
+function rankOf(item) {
+  if (item.type === 'hls' || item.type === 'mp4') return -1;
+  const combined = `${item.url} ${item.label}`;
+  for (let i = 0; i < SERVER_RANK.length; i++) if (SERVER_RANK[i].test(combined)) return i;
+  return SERVER_RANK.length;
 }
 
 function detectSourceType(url, hintLabel = '') {
@@ -67,18 +143,20 @@ function detectSourceType(url, hintLabel = '') {
   return 'embed';
 }
 
+const B64_RE = /^[A-Za-z0-9+/=]{24,}$/;
+
 function cleanUrlCandidate(raw, baseUrl) {
   if (!raw) return '';
   let s = String(raw).trim();
   if (!s) return '';
 
-  if (/^[A-Za-z0-9+/=]{24,}$/.test(s) && s.length % 4 === 0) {
-    try {
-      const decoded = atob(s);
-      if (/^https?:\/\//i.test(decoded) || decoded.startsWith('/')) {
-        s = decoded.trim();
-      }
-    } catch (_) {}
+  // Token base64: solo vale si decodifica a una URL o ruta; si no, se descarta
+  // (antes se convertía en una dirección basura y aparecía como "servidor codificado").
+  if (B64_RE.test(s) && s.length % 4 === 0) {
+    let decoded = '';
+    try { decoded = atob(s); } catch (_) {}
+    if (/^https?:\/\//i.test(decoded) || decoded.startsWith('/')) s = decoded.trim();
+    else return '';
   }
 
   s = s
@@ -259,8 +337,9 @@ function extractCoverUrl(card, link, baseUrl) {
   }
   const covers = imgs.map((i) => coverFromImg(i, baseUrl)).filter(Boolean);
 
-  const tmdb = covers.find((u) => /image\.tmdb\.org/i.test(u));
-  if (tmdb) return tmdb;
+  // El sitio sirve las portadas desde cnddim.xyz y image.tmdb.org: se prefieren esas.
+  const good = covers.find((u) => /image\.tmdb\.org|cnddim\.xyz\/sys\/poster/i.test(u));
+  if (good) return good;
   if (covers.length) return covers[0];
 
   const sourceEl = card.querySelector('picture source[srcset], source[srcset]');
@@ -365,7 +444,7 @@ async function firstNonEmpty(paths) {
   for (const path of paths) {
     try {
       const u = safeAbs(path, BASE_URL);
-      const doc = await api.html(u);
+      const doc = await getHtml(u);
       const list = parseList(doc, u);
       if (list.length > 0) return list;
     } catch (_) {}
@@ -385,7 +464,7 @@ function filterByType(list, type, strict = false) {
 }
 
 async function getTypeRoots() {
-  if (typeRootsCache) return typeRootsCache;
+  if (typeRootsCache && Date.now() - typeRootsCacheAt < CACHE_TTL_FILTERS) return typeRootsCache;
 
   const roots = { series: [], peliculas: [] };
   const push = (k, path) => {
@@ -394,7 +473,7 @@ async function getTypeRoots() {
   };
 
   try {
-    const doc = await api.html(BASE_URL);
+    const doc = await getHtml(BASE_URL);
     doc.querySelectorAll('a[href]').forEach((a) => {
       const href = (a.getAttribute('href') || '').trim();
       if (!href || href === '#' || href.startsWith('javascript:')) return;
@@ -427,6 +506,7 @@ async function getTypeRoots() {
   ['/peliculas/', '/movies/', '/peliculas-online/', '/ver-peliculas/'].forEach((r) => push('peliculas', r));
 
   typeRootsCache = roots;
+  typeRootsCacheAt = Date.now();
   return roots;
 }
 
@@ -438,9 +518,10 @@ async function fetchType(type, p) {
   const res = await firstNonEmpty(paths);
   if (res.length) return res;
 
-  // Último recurso: portada filtrada por tipo
+  // Último recurso: portada filtrada por tipo, pero solo si realmente hay algo de ese tipo
   const home = await firstNonEmpty([p > 1 ? `/page/${p}/` : '/']);
-  return filterByType(home, type, true);
+  const filtered = filterByType(home, type, true);
+  return filtered.length ? filtered : [];
 }
 
 async function fetchGenre(slug, p) {
@@ -453,7 +534,10 @@ async function fetchGenre(slug, p) {
 
 async function fetchSearch(q, p) {
   const enc = encodeURIComponent(q);
-  const paths = p > 1 ? [`/page/${p}/?s=${enc}`, `/?s=${enc}&paged=${p}`] : [`/?s=${enc}`];
+  // Rutas verificadas en el sitio: /domain_url?s= y /?s= funcionan; las de page/ van de respaldo.
+  const paths = p > 1
+    ? [`/domain_url?s=${enc}&paged=${p}`, `/?s=${enc}&paged=${p}`, `/page/${p}/?s=${enc}`]
+    : [`/?s=${enc}`, `/domain_url?s=${enc}`];
   return firstNonEmpty(paths);
 }
 
@@ -483,8 +567,8 @@ function pickCover(doc, pageUrl) {
     .slice(0, 60)
     .map((i) => coverFromImg(i, pageUrl))
     .filter(Boolean);
-  const tmdb = [...scoped, ...all].find((u) => /image\.tmdb\.org/i.test(u));
-  if (tmdb) return tmdb;
+  const good = [...scoped, ...all].find((u) => /image\.tmdb\.org|cnddim\.xyz\/sys\/poster/i.test(u));
+  if (good) return good;
   if (scoped.length) return scoped[0];
 
   const og = pickAttr(doc, ['meta[property="og:image"]', 'meta[name="twitter:image"]'], 'content');
@@ -628,19 +712,19 @@ function collectOptionsFromLinks(doc, matchRegex, pathMap) {
 return {
   id: 'pelisflix1',
   name: 'PelisFlix',
-  version: 3,
+  version: 4,
   baseUrl: BASE_URL,
 
   async getFilters() {
-    if (!genresCache) {
+    if (!genresCache || Date.now() - genresCacheAt > CACHE_TTL_FILTERS) {
       try {
-        const doc = await api.html(BASE_URL);
+        const doc = await getHtml(BASE_URL);
         const opts = collectOptionsFromLinks(
           doc,
           /\/(?:genero|generos|genre|genres|categoria|categorias)\/[^/?#]+\/?$/i,
           genrePaths
         );
-        if (opts.length) genresCache = opts;
+        if (opts.length) { genresCache = opts; genresCacheAt = Date.now(); }
       } catch (_) {}
     }
 
@@ -668,8 +752,8 @@ return {
     const q = norm(query);
     const p = Math.max(1, Number(page || 1));
     const f = filters && typeof filters === 'object' ? filters : {};
-    const genre = first(f.genre).replace(/^\/+|\/+$/g, '');
-    const type = first(f.type);
+    const genre = firstVal(f.genre).replace(/^\/+|\/+$/g, '');
+    const type = firstVal(f.type);
 
     if (!q && !genre && !type) return homeList(p);
 
@@ -699,7 +783,7 @@ return {
 
   async details(url) {
     const absUrl = api.abs(url, BASE_URL);
-    const doc = await api.html(absUrl);
+    const doc = await getHtml(absUrl);
 
     const title = cleanTitle(pickText(doc, ['h1', '.entry-title', '.title', 'header h1', 'main h1']));
     const cover = pickCover(doc, absUrl);
@@ -708,10 +792,18 @@ return {
       pickText(doc, ['.synopsis', '.description', '.Description p', '.entry-content p']) ||
       pickAttr(doc, ['meta[name="description"]', 'meta[property="og:description"]'], 'content');
 
-    const yearText = pickText(doc, ['.year', 'span.year', '.Date', '.date', '.release', '.entry-meta time']);
-    const yearMatch = (yearText || pickAttr(doc, ['meta[property="og:title"]'], 'content') || '').match(
-      /\b(19\d\d|20\d\d)\b/
-    );
+    // Año: solo del bloque de la ficha (no de un título recomendado del body)
+    const info =
+      doc.querySelector('.entry-content, article, main, .single, [class*="single"]') ||
+      doc.body || doc.documentElement;
+    const yearText =
+      pickText(info, ['.year', 'span.year', '.Date', '.date', '.release', '.entry-meta time']) ||
+      (info.textContent || '');
+    let yearMatch = yearText.match(/\b(19\d\d|20\d\d)\b/);
+    if (!yearMatch) {
+      const ogTitle = pickAttr(doc, ['meta[property="og:title"]'], 'content') || '';
+      yearMatch = ogTitle.match(/\b(19\d\d|20\d\d)\b/);
+    }
     const year = yearMatch ? Number(yearMatch[1]) : undefined;
 
     return {
@@ -726,8 +818,9 @@ return {
 
   async videos(episodeUrl, ctx) {
     const absUrl = api.abs(episodeUrl, BASE_URL);
-    const html = await api.text(absUrl);
-    const doc = await api.html(absUrl);
+    // Una sola descarga: el DOM se construye en memoria (una petición por episodio)
+    const html = await cachedText(absUrl, 60000);
+    const doc = new DOMParser().parseFromString(html, 'text/html');
     const siteHost = hostOf(absUrl);
 
     const candidates = [];
@@ -792,7 +885,7 @@ return {
         const type = el.getAttribute('data-type') || 'movie';
         if (!post || !nume || /^trailer$/i.test(nume)) continue;
         try {
-          const res = await api.json(api.abs(`/wp-json/dooplayer/v2/${post}/${type}/${nume}`, BASE_URL));
+          const res = await getJson(api.abs(`/wp-json/dooplayer/v2/${post}/${type}/${nume}`, BASE_URL));
           const emb = String((res && (res.embed_url || res.url)) || '');
           const m = emb.match(/src=["']([^"']+)["']/i);
           add(m ? m[1] : emb, norm(el.textContent).slice(0, 40), '', true, pageUrl);
@@ -829,14 +922,21 @@ return {
         .replace(/\\u0026/g, '&')
         .replace(/&amp;/g, '&');
 
-      const urls = (unescaped.match(/https?:\/\/[^\s"'<>`\\)]+/gi) || []).slice(0, 400);
+      // Barrido genérico: solo URLs que parezcan un reproductor (host conocido o /embed/, .m3u8, .mp4)
+      const urls = (unescaped.match(/https?:\/\/[^\s"'<>`\\)]+/gi) || []).slice(0, 120);
       for (const u of urls) {
-        add(u, hint || `Fuente ${candidates.length + 1}`, '', false, pageUrl);
+        if (isPlayerUrl(u)) add(u, hint || `Fuente ${candidates.length + 1}`, '', true, pageUrl);
       }
 
+      // Base64: solo si decodifica a una URL de reproductor (cleanUrlCandidate descarta el resto)
       const b64 = unescaped.match(/["']([A-Za-z0-9+/=]{32,})["']/g) || [];
-      for (const token of b64.slice(0, 100)) {
-        add(token.slice(1, -1), hint || 'Servidor codificado', '', false, pageUrl);
+      for (const token of b64.slice(0, 40)) {
+        const raw = token.slice(1, -1);
+        let decoded = '';
+        try { decoded = atob(raw); } catch (_) { continue; }
+        if (/^https?:\/\//i.test(decoded) && isPlayerUrl(decoded)) {
+          add(decoded, hint || 'Servidor', '', true, pageUrl);
+        }
       }
     };
 
@@ -845,12 +945,12 @@ return {
     for (let i = 0; i < proxies.length && i < 8; i++) {
       const px = proxies[i];
       try {
-        const pDoc = await api.html(px.url);
-        const pHtml = (pDoc.documentElement && pDoc.documentElement.outerHTML) || '';
+        const { doc: pDoc, html: pHtml } = await getPage(px.url, 60000);
         await scan(pDoc, pHtml, px.url, px.name);
       } catch (_) {}
     }
 
-    return candidates;
+    // Orden estable: enlaces directos, luego SERVER_RANK, luego el resto
+    return candidates.sort((a, b) => rankOf(a) - rankOf(b));
   }
 };

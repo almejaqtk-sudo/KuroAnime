@@ -1,6 +1,7 @@
 // Mundo Donghua — módulo estilo AnimeHub para KuroAnime
-// v2: géneros y paginación con las URLs reales del sitio, episodios solo de la serie abierta
-// y servidores sacados del JavaScript empaquetado (eval(function(p,a,c,k,e,d)...)).
+// v9: cola anti-403 + reintentos y caché compartida para todas las peticiones
+// (páginas, videos, API de servidores y relacionados); año acotado a la ficha;
+// numeración de episodios estable; HLS de Asura protegido.
 const BASE_URL = 'https://www.mundodonghua.com';
 
 const GENRES = [
@@ -19,6 +20,7 @@ const FILTERS = [
 ];
 
 const HEADERS = { Referer: BASE_URL + '/' };
+// .png/.jpg solo se bloquean con o sin query; se mantiene igual que la v8.
 const BAD_URL = /(javascript:|data:|blob:|\/cdn-cgi\/|analytics|doubleclick|googlesyndication|googletagmanager|gstatic|googleapis|jquery|bootstrap|cloudflare\.com|facebook|twitter|disqus|fontawesome|\.css(?:\?|$)|\.js(?:\?|$)|\.woff|\.svg|\.png(?:\?|$)|\.jpe?g(?:\?|$)|\.gif(?:\?|$)|\.webp(?:\?|$)|\.ico(?:\?|$))/i;
 
 // ---------- utilidades ----------
@@ -48,10 +50,11 @@ function slugOf(u) {
   const m = String(u || '').match(/\/(?:donghua|ver)\/([^/?#]+)/i);
   return m ? decodeURIComponent(m[1]) : '';
 }
-// ---------- red ----------
+
+// ---------- red: cola anti-403 + reintentos + caché ----------
 // El sitio responde 403 si la petición no parece de un navegador. Se prueba, en orden:
-//  1) cabeceras de navegador + Referer (con el User-Agent de la app, que es el de la cookie de Cloudflare),
-//  2) User-Agent de escritorio sin Referer,  3) el dominio sin "www".
+//  1) cabeceras de navegador + Referer,  2) User-Agent de escritorio sin Referer,  3) dominio sin "www".
+// Todas las peticiones se espacian (~350 ms) y se reintentan en 403/429/503 y fallos de red.
 // Si todo falla, el error dice QUÉ respondió el sitio (en vez de solo "HTTP 403").
 const UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const BROWSER = {
@@ -59,7 +62,21 @@ const BROWSER = {
   'Accept-Language': 'es-419,es;q=0.9,en;q=0.8',
   'Upgrade-Insecure-Requests': '1'
 };
-async function getText(path) {
+
+const MIN_GAP_MS = 350;
+let nextSlot = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Una sola petición HTTP espaciada por la cola (sin reintentos; los pone quien llama)
+async function queuedFetch(url, init) {
+  const slot = Math.max(Date.now(), nextSlot);
+  nextSlot = slot + MIN_GAP_MS;
+  if (slot > Date.now()) await sleep(slot - Date.now());
+  return fetch(url, init);
+}
+
+// Descarga HTML con los 3 intentos de cabeceras y reintentos en bloqueos
+async function fetchPage(path, attemptsRetry = 2) {
   const url = abs(path);
   const attempts = [
     { url, headers: Object.assign({}, BROWSER, { Referer: BASE_URL + '/' }) },
@@ -67,20 +84,40 @@ async function getText(path) {
     { url: url.replace('://www.', '://'), headers: Object.assign({}, BROWSER, { 'User-Agent': UA_DESKTOP }) }
   ];
   let detail = '';
-  for (const at of attempts) {
-    try {
-      const r = await fetch(at.url, { headers: at.headers });
-      const body = await r.text();
-      if (r.ok) return body;
-      const title = (body.match(/<title[^>]*>([^<]{1,80})/i) || [])[1] || '';
-      detail = 'HTTP ' + r.status + (title ? ' – ' + title.trim() : '');
-      api.log('[MundoDonghua] ' + at.url + ' -> ' + detail);
-    } catch (e) {
-      detail = (e && e.message) || String(e);
-      api.log('[MundoDonghua] ' + at.url + ' -> ' + detail);
+  for (let retry = 0; retry <= attemptsRetry; retry++) {
+    for (const at of attempts) {
+      try {
+        const r = await queuedFetch(at.url, { headers: at.headers });
+        const body = await r.text();
+        if (r.ok) return body;
+        const title = (body.match(/<title[^>]*>([^<]{1,80})/i) || [])[1] || '';
+        detail = 'HTTP ' + r.status + (title ? ' – ' + title.trim() : '');
+        api.log('[MundoDonghua] ' + at.url + ' -> ' + detail);
+        // 403/429/503: merece esperar y reintentar todo el juego de cabeceras
+        if ((r.status === 403 || r.status === 429 || r.status === 503) && retry < attemptsRetry) {
+          await sleep(1200 * (retry + 1));
+          break; // salir del for de cabeceras y reintentar desde la primera
+        }
+      } catch (e) {
+        detail = (e && e.message) || String(e);
+        api.log('[MundoDonghua] ' + at.url + ' -> ' + detail);
+        if (retry < attemptsRetry) { await sleep(700 * (retry + 1)); break; }
+      }
     }
   }
   throw new Error('Mundo Donghua no respondió (' + detail + ')');
+}
+
+// Caché corta de páginas GET. Guarda la promesa: dos pantallas que piden lo mismo comparten una petición.
+const cache = new Map(); // url -> { t, p }
+async function getText(path, ttl = 120000) {
+  const url = abs(path);
+  const hit = cache.get(url);
+  if (hit && Date.now() - hit.t < ttl) return hit.p;
+  const p = fetchPage(path).catch((e) => { cache.delete(url); throw e; });
+  cache.set(url, { t: Date.now(), p });
+  if (cache.size > 150) cache.delete(cache.keys().next().value);
+  return p;
 }
 async function get(path) { return new DOMParser().parseFromString(await getText(path), 'text/html'); }
 
@@ -206,12 +243,16 @@ async function relatedOf(title, pageUrl, doc) {
   if (words.length > 3) addQ(words.slice(0, 3).join(' '));
   if (words.length > 2) addQ(words.slice(0, 2).join(' '));
   addQ(words.slice().sort((x, y) => y.length - x.length)[0] || '');  // palabra más larga
+  const triedSlugs = new Set(); // evita repetir trabajo sobre una misma saga ya resuelta
   for (const q of queries) {
     let found = [];
     try { found = parseCards(await get('/busquedas/' + encodeURIComponent(q)), BASE_URL); } catch (_) { continue; }
     let hits = 0;
     for (const it of found) {
       if (!sameSaga(it)) continue;
+      const sl = slugOf(it.url);
+      if (sl && triedSlugs.has(sl)) { hits++; continue; }
+      if (sl) triedSlugs.add(sl);
       hits++;
       push({ title: it.title, url: it.url, cover: it.cover, relation: relationLabel(it.title, base) });
     }
@@ -283,9 +324,14 @@ function hostLabel(u) {
 }
 function typeOf(u) { return /\.m3u8(?:\?|$)/i.test(u) ? 'hls' : /\.mp4(?:\?|$)/i.test(u) ? 'mp4' : 'embed'; }
 
-const JUNK = /(schema\.org|w3\.org|youtube\.com|youtu\.be|t\.me|discord|whatsapp|histats|clarity\.ms|yandex|gravatar|adsterra|popads|propeller|exoclick|mundodonghua\.com)/i;
+// mundodonghua.com sale de JUNK cuando la URL es el stream HLS propio (redirector / .m3u8),
+// para no descartar el servidor Asura.
+function isJunk(u) {
+  if (/redirector|\.m3u8(?:\?|$)/i.test(u)) return false;
+  return /(schema\.org|w3\.org|youtube\.com|youtu\.be|t\.me|discord|whatsapp|histats|clarity\.ms|yandex|gravatar|adsterra|popads|propeller|exoclick|mundodonghua\.com)/i.test(u);
+}
 function playerLike(u) {
-  if (JUNK.test(u) || BAD_URL.test(u)) return false;
+  if (isJunk(u) || BAD_URL.test(u)) return false;
   if (/\.(?:m3u8|mp4)(?:\?|$)/i.test(u)) return true;
   if (/\/(?:e|embed|embed-[\w-]+|v|f|d|play|player|watch|stream|iframe|video|videos)\/[\w-]/i.test(u)) return true;
   return /voe|filemoon|moon|vidhide|vhide|wish|dood|streamtape|mp4upload|dailymotion|ok\.ru|earnvids|filelions|streamhg|vidguard|mixdrop|lulustream|vtube|krakenfiles/i.test(u);
@@ -300,7 +346,7 @@ const LINK_RE = /https?:\/\/[\w.-]+(?:\.[\w-]+)+(?:[\w.,@?^=%&:/~+#!-]*[\w@?^=%&
 return {
   id: 'mundodonghua',
   name: 'Mundo Donghua',
-  version: 8,
+  version: 9,
   baseUrl: BASE_URL,
   filters: FILTERS,
 
@@ -350,15 +396,29 @@ return {
     let links = Array.from(doc.querySelectorAll('ul.md-episode-list li.md-episode-item a.md-ep-link, ul.md-episode-list a[href*="/ver/"], ul.donghua-list a[href*="/ver/"]'));
     if (!links.length) links = Array.from(doc.querySelectorAll('a[href*="/ver/"]'));
     const map = new Map();
+    let maxNum = 0;
+    const noNum = [];
     for (const a of links) {
       const u = abs(attr(a, ['href']), pageUrl);
       if (!u || map.has(u)) continue;
       if (slug && slugOf(u) !== slug) continue;
       const n = epNumberFromUrl(u);
-      map.set(u, { number: n || map.size + 1, title: `Episodio ${n || map.size + 1}`, url: u });
+      if (n) { map.set(u, { number: n, title: `Episodio ${n}`, url: u }); if (n > maxNum) maxNum = n; }
+      else noNum.push(u); // sin número en la URL: se numeran al final, sin pisar a los demás
+    }
+    for (const u of noNum) {
+      if (map.has(u)) continue;
+      maxNum += 1;
+      map.set(u, { number: maxNum, title: `Episodio ${maxNum}`, url: u });
     }
     const episodes = Array.from(map.values()).sort((a, b) => a.number - b.number);
-    const ym = txt(doc.body).match(/\b(19[5-9]\d|20[0-4]\d)\b/);
+
+    // Año acotado al bloque de la ficha (sinopsis/detalle), no a todo el body (footer, recomendados)
+    const info =
+      doc.querySelector('.md-detail, .md-detail-info, .md-detail-synopsis, article, main') ||
+      doc.body || doc.documentElement;
+    const ym = (info.textContent || '').match(/\b(19[5-9]\d|20[0-4]\d)\b/);
+
     let related = [];
     try { related = await relatedOf(title, pageUrl, doc); } catch (_) {}
     return {
@@ -369,7 +429,7 @@ return {
 
   async videos(episodeUrl) {
     const pageUrl = abs(episodeUrl);
-    const raw = await getText(pageUrl);
+    const raw = await fetchPage(pageUrl); // sin caché larga: los enlaces de los servidores caducan
     const doc = new DOMParser().parseFromString(raw, 'text/html');
     const results = [], seen = new Set();
     const add = (url, label, extra = {}) => {
@@ -406,7 +466,7 @@ return {
         const next = pos.find(p => p.i > idx && p.i - idx < 300);
         return next ? next.k : '';
       };
-      const utilizable = (u) => !BAD_URL.test(u) && !JUNK_EXT.test(u) && !JUNK.test(u.replace(/mundodonghua\.com/i, ''));
+      const utilizable = (u) => !BAD_URL.test(u) && !JUNK_EXT.test(u) && !isJunk(u.replace(/mundodonghua\.com/i, ''));
 
       for (const um of all.matchAll(LINK_RE)) {
         const u = um[0];
@@ -455,9 +515,10 @@ return {
               'Accept-Language': BROWSER['Accept-Language']
             };
             const apiUrl = abs(m[1], pageUrl);
+            // Por la cola anti-rate-limit, para no disparar un 403 por ráfaga
             const r = m[3].toUpperCase() === 'POST'
-              ? await fetch(apiUrl, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }, cab), body: qs })
-              : await fetch(apiUrl + (apiUrl.includes('?') ? '&' : '?') + qs, { headers: cab });
+              ? await queuedFetch(apiUrl, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }, cab), body: qs })
+              : await queuedFetch(apiUrl + (apiUrl.includes('?') ? '&' : '?') + qs, { headers: cab });
             const body = await r.text();
             if (!r.ok) { api.log('[MundoDonghua] ' + etiqueta + ': API respondió HTTP ' + r.status); continue; }
             let json;
@@ -492,7 +553,7 @@ return {
     }
 
     if (!results.length) {
-      api.log('[MundoDonghua] sin servidores en ' + pageUrl + ' (scripts empaquetados: ' + unpackAll(raw).length + ')');
+      api.log('[MundoDonghua] sin servidores en ' + pageUrl + ' (scripts empaquetados: ' + codes.length + ')');
       throw new Error('No se encontraron servidores para este episodio');
     }
     api.log('[MundoDonghua] ' + results.length + ' servidores: ' + results.map(r => r.label).join(', '));
