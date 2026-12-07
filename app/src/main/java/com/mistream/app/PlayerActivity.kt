@@ -157,6 +157,52 @@ class PlayerActivity : Activity() {
     // Si el reproductor nativo falla con un enlace detectado, no se vuelve a cambiar solo en este servidor
     private var nativoDesdeWeb = false
     private var autoBloqueado = false
+
+    // ---------- Anuncios ----------
+    // Dominios de publicidad: sus peticiones se bloquean dentro del reproductor web y sus videos nunca se
+    // aceptan como "video directo" del reproductor nativo.
+    private val hostsAnuncios = Regex(
+        "(doubleclick|googlesyndication|googleadservices|googletagservices|adservice|adsystem|imasdk|exoclick|exosrv|" +
+            "juicyads|trafficjunky|trafficfactory|popads|popcash|propellerads|adsterra|clickadu|hilltopads|mgid|taboola|" +
+            "outbrain|adnxs|adtng|admaven|bidgear|pubmatic|onclickmads|a-ads|magsrv|realsrv|tsyndicate|plugrush|adcash|" +
+            "adspyglass|clickaine|richads|monetag|vidoomy|ero-advertising|trafficstars|ad-delivery|adform|criteo|rubiconproject)",
+        RegexOption.IGNORE_CASE
+    )
+    private val rutaAnuncio = Regex(
+        "(^|[/._-])(ads?|adserver|adserving|advert\\w*|preroll|pre-roll|midroll|vast|vpaid|vmap|banners?|sponsor\\w*)([/._-]|$)",
+        RegexOption.IGNORE_CASE
+    )
+    private fun hostEsAnuncio(host: String?): Boolean = !host.isNullOrEmpty() && hostsAnuncios.containsMatchIn(host)
+    private fun mediaEsAnuncio(u: String): Boolean {
+        val uri = try { Uri.parse(u) } catch (e: Exception) { return false }
+        return hostEsAnuncio(uri.host) || rutaAnuncio.containsMatchIn(uri.path ?: "")
+    }
+    // Videos ya descartados por ser anuncios (se comparan sin parámetros y en minúsculas)
+    private val descartadosAnuncio = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private var anunciosOmitidos = 0
+    // Un episodio dura mucho más que esto; un video detectado en la web más corto es un anuncio
+    private val DURACION_MIN_EPISODIO_MS = 90_000L
+
+    // Se llama cuando el reproductor nativo ya sabe la duración del video que le mandó el sniffer web
+    private fun revisarAnuncio() {
+        val exo = player ?: return
+        if (!nativoDesdeWeb) return
+        val dur = exo.duration
+        if (dur == C.TIME_UNSET || dur <= 0 || dur >= DURACION_MIN_EPISODIO_MS) return
+        val d = servidores.getOrNull(indiceServ) ?: return
+        descartadosAnuncio.add(d.url.substringBefore('?').substringBefore('#').lowercase())
+        exo.stop()
+        exo.clearMediaItems()
+        nativoDesdeWeb = false
+        directoDetectado = null
+        anunciosOmitidos++
+        if (urlsWeb.isEmpty()) return
+        // Tras varios anuncios seguidos se deja el reproductor web sin cambiar solo a nativo
+        val demasiados = anunciosOmitidos > 3
+        if (demasiados) autoBloqueado = true
+        Toast.makeText(this, "Anuncio omitido: buscando el video real…", Toast.LENGTH_SHORT).show()
+        mostrarWeb(urlsWeb, desdeFallo = demasiados)
+    }
     private lateinit var bNativo: TextView
     private lateinit var bOmitir: TextView
     private var vistaCompleta: View? = null
@@ -360,6 +406,7 @@ class PlayerActivity : Activity() {
             }
 
             override fun onPlaybackStateChanged(estado: Int) {
+                if (estado == Player.STATE_READY && nativoDesdeWeb) revisarAnuncio()
                 if (estado == Player.STATE_ENDED) {
                     Progreso.marcarVisto(prefs, itemTitulo, episodios[indiceEp].titulo)
                     if (haySiguiente()) cargarEpisodio(indiceEp + 1)
@@ -984,6 +1031,8 @@ class PlayerActivity : Activity() {
         if (i !in episodios.indices) return
         nativoDesdeWeb = false
         autoBloqueado = false
+        anunciosOmitidos = 0
+        descartadosAnuncio.clear()
         // En servidores web no se puede medir el avance: al pasar al siguiente se da por visto el anterior
         if (modoWeb && i == indiceEp + 1) {
             Progreso.marcarVisto(prefs, itemTitulo, episodios[indiceEp].titulo)
@@ -1182,6 +1231,13 @@ class PlayerActivity : Activity() {
 
             // Se llama desde otro hilo: aquí solo se busca el video directo que pide la página
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                // Anuncios de terceros (videos, banners, scripts): se cortan antes de cargar
+                if (!request.isForMainFrame && hostEsAnuncio(request.url.host)) {
+                    return WebResourceResponse(
+                        "text/plain", "utf-8", 204, "No Content", emptyMap(),
+                        java.io.ByteArrayInputStream(ByteArray(0))
+                    )
+                }
                 detectarDirecto(request)
                 return null
             }
@@ -1375,6 +1431,7 @@ class PlayerActivity : Activity() {
         val esMp4 = limpio.endsWith(".mp4") || limpio.endsWith(".webm")
         if (!esHls && !esMp4) return
         if (excluirMedia.containsMatchIn(limpio)) return
+        if (mediaEsAnuncio(u) || descartadosAnuncio.contains(limpio)) return
 
         val cab = HashMap<String, String>()
         val h = request.requestHeaders
@@ -1437,6 +1494,7 @@ class PlayerActivity : Activity() {
                     if (u.isBlank()) continue
                     val limpio = u.substringBefore('?').substringBefore('#').lowercase()
                     if (excluirMedia.containsMatchIn(limpio)) continue
+                    if (mediaEsAnuncio(u) || descartadosAnuncio.contains(limpio)) continue
                     val cab = HashMap<String, String>()
                     if (pagina.scheme != null && pagina.host != null) {
                         cab["Referer"] = pagina.scheme + "://" + pagina.host + "/"
