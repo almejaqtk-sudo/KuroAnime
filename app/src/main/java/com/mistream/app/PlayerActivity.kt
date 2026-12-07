@@ -157,6 +157,9 @@ class PlayerActivity : Activity() {
     // Si el reproductor nativo falla con un enlace detectado, no se vuelve a cambiar solo en este servidor
     private var nativoDesdeWeb = false
     private var autoBloqueado = false
+    // Script del bloqueador registrado en el WebView (se cambia entre modo normal y modo suave)
+    private var scriptAds: androidx.webkit.ScriptHandler? = null
+    private var avisoBloqueadoMostrado = false
 
     // ---------- Anuncios ----------
     // Dominios de publicidad: sus peticiones se bloquean dentro del reproductor web y sus videos nunca se
@@ -235,6 +238,7 @@ class PlayerActivity : Activity() {
         pantallaInmersiva()
 
         prefs = getSharedPreferences("mistream", MODE_PRIVATE)
+        AdBlock.cargarAprendidos(prefs)
 
         itemTitulo = intent.getStringExtra("item") ?: ""
         indiceEp = intent.getIntExtra("indice", 0)
@@ -1193,7 +1197,7 @@ class PlayerActivity : Activity() {
         escalaWebSoportada = try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 WebViewCompat.addDocumentStartJavaScript(w, scriptEscala, setOf("*"))
-                WebViewCompat.addDocumentStartJavaScript(w, AdBlock.SCRIPT, setOf("*"))
+                scriptAds = WebViewCompat.addDocumentStartJavaScript(w, AdBlock.scriptActual(), setOf("*"))
                 true
             } else false
         } catch (e: Exception) {
@@ -1229,7 +1233,12 @@ class PlayerActivity : Activity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (!escalaWebSoportada && url != null && url != "about:blank") {
-                    view.evaluateJavascript(AdBlock.SCRIPT, null)
+                    view.evaluateJavascript(AdBlock.scriptActual(), null)
+                }
+                // Si el servidor muestra "Ad Blocker Detected", se reintenta en modo suave
+                if (url != null && url != "about:blank") {
+                    view.postDelayed({ revisarBloqueoDetectado() }, 2500)
+                    view.postDelayed({ revisarBloqueoDetectado() }, 6000)
                 }
                 // Busca en el HTML / <video> la URL real (hay reproductores que no la piden hasta dar play)
                 if (url != null && url != "about:blank") {
@@ -1347,6 +1356,7 @@ class PlayerActivity : Activity() {
         directoDetectado = null
         candidatosProbados.clear()
         hostWeb = Uri.parse(srv.url).host ?: ""
+        aplicarModoAds()
         actualizarBarra()
 
         if (!webEnIframe) {
@@ -1374,6 +1384,40 @@ class PlayerActivity : Activity() {
         // si la página padre no es un dominio autorizado ("embedding from this domain is not allowed")
         val padre = (srv.headers["Referer"] ?: srv.headers["referer"] ?: "").ifEmpty { "https://localhost/" }
         web?.loadDataWithBaseURL(padre, html, "text/html", "utf-8", null)
+    }
+
+    // Elige el modo del bloqueador según el servidor: suave (sin cortar red) o completo
+    private fun aplicarModoAds() {
+        val w = web ?: return
+        val suave = AdBlock.esSensible(hostWeb)
+        val cambio = suave != AdBlock.suave
+        AdBlock.suave = suave
+        if (cambio && escalaWebSoportada) {
+            try {
+                scriptAds?.remove()
+                scriptAds = WebViewCompat.addDocumentStartJavaScript(w, AdBlock.scriptActual(), setOf("*"))
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    // Busca el aviso "Ad Blocker Detected" en la página; si sale, aprende el servidor y recarga en modo suave
+    private fun revisarBloqueoDetectado() {
+        val w = web ?: return
+        if (!modoWeb || webEnIframe) return
+        val js = "(function(){try{return /ad\\s*-?\\s*block(er)?\\s+detected|disable\\s+(your\\s+)?ad\\s*-?\\s*block/i" +
+            ".test((document.body&&document.body.innerText)||'')}catch(e){return false}})()"
+        w.evaluateJavascript(js) { r ->
+            if (r != "true" || !modoWeb) return@evaluateJavascript
+            if (!AdBlock.suave) {
+                AdBlock.aprender(hostWeb, prefs)
+                Toast.makeText(this, "Este servidor detecta el bloqueador: reintentando en modo compatible…", Toast.LENGTH_SHORT).show()
+                cargarWeb()
+            } else if (!avisoBloqueadoMostrado) {
+                avisoBloqueadoMostrado = true
+                Toast.makeText(this, "Este servidor exige desactivar el bloqueador: prueba otro servidor.", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     // ¿Esta petición es la página del servidor (y no un recurso suelto)?

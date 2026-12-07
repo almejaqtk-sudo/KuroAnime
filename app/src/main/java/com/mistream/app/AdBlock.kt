@@ -1,5 +1,6 @@
 package com.mistream.app
 
+import android.content.SharedPreferences
 import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -39,6 +40,35 @@ object AdBlock {
     private val hosts = Regex(PATRON_HOSTS, RegexOption.IGNORE_CASE)
     private val ruta = Regex(PATRON_RUTA, RegexOption.IGNORE_CASE)
 
+    // ---------- Modo suave ----------
+    // Algunos servidores (p. ej. GUpload) detectan el bloqueador: piden un script/imagen "señuelo" de anuncios
+    // y, si la petición falla, llega vacía o el elemento aparece oculto, muestran "Ad Blocker Detected".
+    // En esos servidores se usa el modo suave: NO se cortan peticiones ni se ocultan elementos (eso es lo que
+    // delata), pero siguen activos el bloqueo de popups, los clics hacia otros sitios y la navegación a anuncios.
+    @Volatile var suave = false
+
+    // Servidores que se sabe que detectan el bloqueador (se busca dentro del host)
+    private val sensibles = Regex("(gupload)", RegexOption.IGNORE_CASE)
+    // Dominios que la app aprendió sola al ver el aviso "Ad Blocker Detected" (se guardan en preferencias)
+    private val aprendidos = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun baseDe(host: String) = host.lowercase().split('.').takeLast(2).joinToString(".")
+
+    fun cargarAprendidos(p: SharedPreferences) {
+        aprendidos.addAll(p.getStringSet("adb_sensibles", emptySet()) ?: emptySet())
+    }
+
+    fun aprender(host: String, p: SharedPreferences) {
+        if (host.isEmpty()) return
+        aprendidos.add(baseDe(host))
+        p.edit().putStringSet("adb_sensibles", HashSet(aprendidos)).apply()
+    }
+
+    fun esSensible(host: String?): Boolean =
+        !host.isNullOrEmpty() && (sensibles.containsMatchIn(host) || aprendidos.contains(baseDe(host)))
+
+    fun scriptActual(): String = if (suave) SCRIPT_SUAVE else SCRIPT
+
     fun hostEsAnuncio(host: String?): Boolean = !host.isNullOrEmpty() && hosts.containsMatchIn(host)
 
     fun urlEsAnuncio(u: String): Boolean {
@@ -48,6 +78,8 @@ object AdBlock {
 
     // ¿Se debe cortar esta petición? (se llama desde el hilo de red del WebView)
     fun debeBloquear(request: WebResourceRequest): Boolean {
+        // Modo suave: no se corta nada de la red (así el servidor no detecta el bloqueador)
+        if (suave) return false
         val url = request.url
         if (hostEsAnuncio(url.host)) return true
         // La página principal del reproductor nunca se corta por su ruta; solo recursos sueltos
@@ -166,6 +198,34 @@ object AdBlock {
     } catch(e) {}
   }
   setInterval(revisar, 350);
+})();
+"""
+
+    // Versión suave del script: solo popups y clics que sacan del sitio (no se nota desde la página)
+    val SCRIPT_SUAVE: String = """
+(function(){
+  if (window.__kuroAdsSuave) return; window.__kuroAdsSuave = true;
+  var AD_RE = new RegExp('${PATRON_HOSTS_JS}', 'i');
+  function base(h){ return (h||'').toLowerCase().split('.').slice(-2).join('.'); }
+  try {
+    var falsa = { closed:true, close:function(){}, focus:function(){}, blur:function(){},
+                  postMessage:function(){}, document:{ write:function(){}, close:function(){} } };
+    window.open = function(){ return falsa; };
+  } catch(e) {}
+  function frenar(ev){
+    try {
+      var n = ev.target;
+      while (n && n.nodeType === 1 && n.tagName !== 'A') n = n.parentNode;
+      if (!n || n.tagName !== 'A' || !n.href) return;
+      var u = new URL(n.href, location.href);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+      if (AD_RE.test(u.hostname) || base(u.hostname) !== base(location.hostname)) {
+        ev.preventDefault(); ev.stopImmediatePropagation();
+      }
+    } catch(e) {}
+  }
+  document.addEventListener('click', frenar, true);
+  document.addEventListener('auxclick', frenar, true);
 })();
 """
 }
