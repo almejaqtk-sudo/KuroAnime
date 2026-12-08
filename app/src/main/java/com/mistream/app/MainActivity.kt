@@ -1239,7 +1239,12 @@ class MainActivity : Activity() {
                     when (v) {
                         is Boolean -> editor.putBoolean(k, v)
                         // JSON no distingue Int de Long: las posiciones de reproducción deben ser Long
-                        is Int -> if (k.startsWith("pos_")) editor.putLong(k, v.toLong()) else editor.putInt(k, v)
+                        // org.json escribe 1.0 como 1, así que los filtros (Float) vuelven como Int
+                        is Int -> when {
+                            k.startsWith("pos_") -> editor.putLong(k, v.toLong())
+                            k == "f_color" || k == "f_contraste" || k == "f_brillo" -> editor.putFloat(k, v.toFloat())
+                            else -> editor.putInt(k, v)
+                        }
                         is Long -> editor.putLong(k, v)
                         is Double -> editor.putFloat(k, v.toFloat())
                         is String -> editor.putString(k, v)
