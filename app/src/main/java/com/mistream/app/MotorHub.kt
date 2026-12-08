@@ -288,8 +288,15 @@ object MotorHub {
 
         return when {
             filtros.isNotEmpty() && tieneSearch -> {
-                val r = try { porSearch() } catch (e: Exception) { if (tieneHome) emptyList<Item>() else throw e }
-                if (r.isEmpty() && tieneHome) porHome() else r
+                // Si search() falla y home() tampoco da nada, se muestra el error real (antes quedaba "Sin resultados")
+                var falloSearch: Exception? = null
+                val r = try { porSearch() } catch (e: Exception) { if (tieneHome) { falloSearch = e; emptyList<Item>() } else throw e }
+                if (r.isEmpty() && tieneHome) {
+                    val h = porHome()
+                    val fallo = falloSearch
+                    if (h.isEmpty() && fallo != null) throw fallo
+                    h
+                } else r
             }
             tieneHome -> porHome()
             else -> porSearch()
