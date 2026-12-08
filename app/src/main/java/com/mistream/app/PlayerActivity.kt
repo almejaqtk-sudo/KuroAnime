@@ -650,9 +650,11 @@ class PlayerActivity : Activity() {
     private val barrasFiltro = ArrayList<Triple<SeekBar, TextView, () -> Unit>>()
 
     private fun cargarFiltros() {
-        fSat = prefs.getFloat("f_color", 1f)
-        fCon = prefs.getFloat("f_contraste", 1f)
-        fBri = prefs.getFloat("f_brillo", 1f)
+        // Lectura tolerante: versiones anteriores guardaron estos valores como Int y getFloat() fallaba
+        fun leer(clave: String): Float = (prefs.all[clave] as? Number)?.toFloat() ?: 1f
+        fSat = leer("f_color")
+        fCon = leer("f_contraste")
+        fBri = leer("f_brillo")
     }
 
     private fun guardarFiltros() {
