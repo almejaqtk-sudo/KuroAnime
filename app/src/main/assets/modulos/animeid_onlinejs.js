@@ -220,7 +220,7 @@ function listUrlOn(path, f, page, withFilters) {
     if (f.status) u.searchParams.set('status', f.status);
     if (f.sub) u.searchParams.set('sub', f.sub);
   }
-  u.searchParams.set('order', f.order || 'update');
+  u.searchParams.set('order', f.order || 'latest');
   if (page > 1) u.searchParams.set('page', String(page));
   return u.href;
 }
@@ -733,12 +733,12 @@ function synopsisOf(doc) {
 return {
   id: 'animeid_online',
   name: 'AnimeID',
-  version: 4,
+  version: 5,
   baseUrl: BASE_URL,
   filters: getFilters,
 
   async home(page = 1) {
-    return directory({ order: 'update' }, page);
+    return directory({ order: 'latest' }, page);
   },
 
   async search(query, page = 1, filters = {}) {
