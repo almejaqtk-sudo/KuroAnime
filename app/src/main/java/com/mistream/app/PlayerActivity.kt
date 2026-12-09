@@ -312,7 +312,7 @@ class PlayerActivity : Activity() {
         lpBarra.setMargins(0, dp(12), dp(16), 0)
         raiz.addView(barra, lpBarra)
 
-        // Omitir opening: debajo de los botones de arriba (adelanta 90 segundos)
+        // Omitir opening: debajo de los botones de arriba (adelanta 87 segundos)
         bOmitir = pill("Omitir opening") { omitirOpening() }
         val lpOmitir = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -461,16 +461,16 @@ class PlayerActivity : Activity() {
         vistaExo.showController()
     }
 
-    // Adelanta 90 segundos (lo que suele durar un opening)
+    // Adelanta 87 segundos (lo que suele durar un opening)
     private fun omitirOpening() {
-        val salto = 90000L
+        val salto = 87000L
         if (modoWeb) {
             val w = web ?: return
             // Primero se intenta mover el <video> de la página; si el reproductor está dentro de un
-            // iframe no se puede, y entonces se manda la flecha derecha 9 veces (≈ 90 s a 10 s por toque)
+            // iframe no se puede, y entonces se manda la flecha derecha 9 veces (≈ 87-90 s a 10 s por toque)
             w.evaluateJavascript(
                 "(function(){var v=document.querySelector('video');" +
-                    "if(v&&isFinite(v.duration)){v.currentTime=Math.min(v.currentTime+90,v.duration-1);return 1}return 0})()"
+                    "if(v&&isFinite(v.duration)){v.currentTime=Math.min(v.currentTime+87,v.duration-1);return 1}return 0})()"
             ) { r ->
                 if (r != "1") {
                     w.requestFocus()
