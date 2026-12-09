@@ -53,6 +53,8 @@ async function getHtml(url, ttl) { return (await getPage(url, ttl)).doc; }
 
 /* ---------- FILTROS (los mismos que tiene la web en /catalogo) ---------- */
 // /catalogo?genre=accion&status=emision&category=tv-anime&page=2
+// Orden de la web: lo último estrenado primero
+const RECENT_ORDER = 'latest_released';
 const FILTER_PARAM = { genre: 'genre', type: 'category', status: 'status' };
 
 const slugify = (s) =>
@@ -521,14 +523,14 @@ let scheduleCache = null;
 return {
   id: 'animeav1',
   name: 'AnimeAV1',
-  version: 11,
+  version: 12,
   baseUrl: BASE_URL,
 
   filters: FILTERS,
 
   async home(page = 1) {
     try {
-      const doc = await getHtml(api.abs(`/catalogo?page=${page}`, BASE_URL));
+      const doc = await getHtml(api.abs(`/catalogo?order=${RECENT_ORDER}&page=${page}`, BASE_URL));
       return parseCardList(doc, BASE_URL);
     } catch (e) {
       if (page > 1 && isNotFound(e)) return [];
@@ -643,6 +645,9 @@ return {
       const val = Array.isArray(sel) ? sel[0] : sel;
       if (val) params.push(`${FILTER_PARAM[id]}=${encodeURIComponent(val)}`);
     }
+
+    // Sin buscar texto: lo último estrenado primero (si la web no reconoce el parámetro, lo ignora)
+    if (!q) params.push(`order=${RECENT_ORDER}`);
 
     const load = async (searchKey) => {
       const qs = params.slice();
