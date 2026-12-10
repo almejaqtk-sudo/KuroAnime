@@ -746,7 +746,9 @@ class MainActivity : Activity() {
         vistaInicio.visibility = if (enInicio) View.VISIBLE else View.GONE
         if (enInicio) construirInicio()
 
-        cabecera.visibility = View.VISIBLE
+        // En Catálogo la cabecera está vacía: se oculta y la barra "Filtrar" sube
+        cabecera.visibility = if (pestana == P_CATALOGO) View.GONE else View.VISIBLE
+        contenido.setPadding(dp(14), if (pestana == P_CATALOGO) dp(8) else dp(40), dp(14), 0)
         // En Catálogo no se muestra el selector de módulo (se cambia desde Inicio)
         pModulo.visibility = if (pestana == 2 || pestana == P_CATALOGO) View.GONE else View.VISIBLE
         menuFavoritos.visibility = if (pestana == 2) View.VISIBLE else View.GONE
@@ -1923,7 +1925,9 @@ class MainActivity : Activity() {
             bannerPuntos.removeAllViews()
             return
         }
-        ImageLoader.cargarBanner(item.portada, bannerA)
+        ImageLoader.cargarBanner(item.portada, bannerA, item.titulo)
+        // Los demás del carrusel se van preparando (con su versión HD) para que ya estén listos al llegar
+        for (otro in bannerItems.drop(1)) ImageLoader.precargarBanner(otro.portada, otro.titulo)
         ponerTextoBanner(item)
         pintarPuntos()
     }
@@ -1955,7 +1959,7 @@ class MainActivity : Activity() {
         val sale = if (bannerFrenteA) bannerA else bannerB
         bannerFrenteA = !bannerFrenteA
         bannerIdx = i
-        ImageLoader.cargarBanner(item.portada, entra)
+        ImageLoader.cargarBanner(item.portada, entra, item.titulo)
         ponerTextoBanner(item)
         pintarPuntos()
         val w = bannerContenedor.width.toFloat().let { if (it > 0f) it else resources.displayMetrics.widthPixels.toFloat() }
