@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +16,7 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.DragEvent
+import android.view.MotionEvent
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -50,6 +52,63 @@ class MainActivity : Activity() {
     private lateinit var menuFavoritos: TextView
     private lateinit var pModulo: TextView
     private val pestanas = mutableListOf<TextView>()
+
+    private companion object {
+        const val P_INICIO = 0
+        const val P_CATALOGO = 4
+        const val P_CALENDARIO = 5
+    }
+
+    // Orden en que se ven las pestañas en la barra inferior (números de pestaña)
+    private val ordenBarra = intArrayOf(P_INICIO, P_CATALOGO, P_CALENDARIO, 1, 2, 3)
+
+    private lateinit var contenido: LinearLayout
+    private lateinit var vistaInicio: ScrollView
+    private lateinit var pModuloInicio: TextView
+    private lateinit var barraFiltrar: LinearLayout
+    private lateinit var textoFiltrar: TextView
+    private lateinit var flechaFiltrar: TextView
+    private lateinit var lupa: TextView
+    private lateinit var scrollDias: HorizontalScrollView
+    private lateinit var dias: LinearLayout
+    private var altoEstado = 0
+    private var colorEstadoOriginal = 0
+    private var inmersivo = false
+    private var filtrosAbiertos = false
+    private var catalogoRemoto = false
+    private var cargandoModulos = false
+
+    // Inicio: banner en carrusel + fila de últimos episodios
+    private var altoBanner = 0
+    private lateinit var bannerContenedor: FrameLayout
+    private lateinit var bannerA: ImageView
+    private lateinit var bannerB: ImageView
+    private lateinit var bannerTitulo: TextView
+    private lateinit var bannerSub: TextView
+    private lateinit var bannerPuntos: LinearLayout
+    private lateinit var tituloUltimos: TextView
+    private lateinit var scrollFila: HorizontalScrollView
+    private lateinit var filaUltimos: LinearLayout
+    private lateinit var mensajeInicio: TextView
+    private var bannerItems: List<Item> = emptyList()
+    private var bannerClaves: List<String> = listOf("#inicial")
+    private var bannerIdx = 0
+    private var bannerFrenteA = true
+    private val rotarBanner = object : Runnable {
+        override fun run() {
+            if (pestana == P_INICIO && bannerItems.size > 1) {
+                mostrarBanner((bannerIdx + 1) % bannerItems.size, 1)
+            }
+            handler.postDelayed(this, 4000)
+        }
+    }
+
+    // Calendario
+    private var horario: List<Pair<String, List<Item>>> = emptyList()
+    private var horarioModulo: String? = null
+    private var cargandoHorario = false
+    private var errorHorario: String? = null
+    private var diaSel: String? = null
 
     private var pestana = 0
     private var carpetaFavoritos: String? = null
@@ -113,6 +172,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("mistream", MODE_PRIVATE)
+        colorEstadoOriginal = window.statusBarColor
+        val idEstado = resources.getIdentifier("status_bar_height", "dimen", "android")
+        altoEstado = if (idEstado > 0) resources.getDimensionPixelSize(idEstado) else dp(28)
         // Al abrir la app de cero siempre se empieza en AnimeAV1 (no en el último módulo usado).
         // Si la pantalla solo se recrea (girar el teléfono), se conserva el módulo elegido.
         if (savedInstanceState == null) prefs.edit().remove("modulo_sel").apply()
@@ -124,7 +186,7 @@ class MainActivity : Activity() {
         raiz.orientation = LinearLayout.VERTICAL
         raiz.setBackgroundColor(Ui.FONDO)
 
-        val contenido = LinearLayout(this)
+        contenido = LinearLayout(this)
         contenido.orientation = LinearLayout.VERTICAL
         contenido.setPadding(dp(14), dp(40), dp(14), 0)
 
@@ -157,6 +219,15 @@ class MainActivity : Activity() {
             logo,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
+
+        lupa = TextView(this)
+        lupa.text = "🔍"
+        lupa.textSize = 22f
+        lupa.gravity = Gravity.CENTER
+        lupa.setPadding(dp(10), dp(4), dp(10), dp(4))
+        lupa.visibility = View.GONE
+        lupa.setOnClickListener { seleccionar(1) }
+        cabecera.addView(lupa)
 
         pModulo = Ui.pildora(this, "Módulos ▾")
         cabecera.addView(pModulo)
@@ -202,8 +273,62 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         )
-        lpFiltros.topMargin = dp(14)
+        lpFiltros.topMargin = dp(10)
+
+        // Barra "Filtrar animes" (Catálogo): al tocarla se muestran u ocultan los filtros del sitio
+        barraFiltrar = LinearLayout(this)
+        barraFiltrar.orientation = LinearLayout.HORIZONTAL
+        barraFiltrar.gravity = Gravity.CENTER_VERTICAL
+        barraFiltrar.setPadding(dp(10), dp(10), dp(10), dp(10))
+        barraFiltrar.background = Ui.fondo(this, Ui.PILDORA, 22, Ui.BORDE)
+        barraFiltrar.visibility = View.GONE
+        val iconoFiltrar = TextView(this)
+        iconoFiltrar.text = "☰"
+        iconoFiltrar.textSize = 20f
+        iconoFiltrar.gravity = Gravity.CENTER
+        iconoFiltrar.setTextColor(Ui.ROSA)
+        iconoFiltrar.setTypeface(null, Typeface.BOLD)
+        iconoFiltrar.background = Ui.fondo(this, Color.parseColor("#3A1A26"), 14)
+        barraFiltrar.addView(iconoFiltrar, LinearLayout.LayoutParams(dp(46), dp(46)))
+        textoFiltrar = TextView(this)
+        textoFiltrar.text = "Filtrar animes"
+        textoFiltrar.setTextColor(Color.WHITE)
+        textoFiltrar.textSize = 18f
+        textoFiltrar.setTypeface(null, Typeface.BOLD)
+        textoFiltrar.setPadding(dp(14), 0, 0, 0)
+        barraFiltrar.addView(textoFiltrar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        flechaFiltrar = TextView(this)
+        flechaFiltrar.text = "▾"
+        flechaFiltrar.textSize = 16f
+        flechaFiltrar.gravity = Gravity.CENTER
+        flechaFiltrar.setTextColor(Color.WHITE)
+        flechaFiltrar.background = Ui.fondo(this, Ui.BORDE, 18)
+        barraFiltrar.addView(flechaFiltrar, LinearLayout.LayoutParams(dp(36), dp(36)))
+        barraFiltrar.setOnClickListener {
+            filtrosAbiertos = !filtrosAbiertos
+            actualizarBarraFiltrar()
+        }
+        val lpBarraFiltrar = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lpBarraFiltrar.topMargin = dp(10)
+        contenido.addView(barraFiltrar, lpBarraFiltrar)
         contenido.addView(scrollFiltros, lpFiltros)
+
+        // Días de la semana (Calendario)
+        dias = LinearLayout(this)
+        dias.orientation = LinearLayout.HORIZONTAL
+        scrollDias = HorizontalScrollView(this)
+        scrollDias.isHorizontalScrollBarEnabled = false
+        scrollDias.addView(dias)
+        scrollDias.visibility = View.GONE
+        val lpDias = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lpDias.topMargin = dp(12)
+        contenido.addView(scrollDias, lpDias)
 
         // Título de sección
         titulo = TextView(this)
@@ -236,15 +361,15 @@ class MainActivity : Activity() {
         grilla.setPadding(0, 0, 0, dp(8))
         // El último renglón sube por encima del botón para que no lo tape
         grilla.clipToPadding = false
-        grilla.setPadding(0, 0, 0, dp(84))
+        grilla.setPadding(0, 0, 0, dp(16))
 
         botonMas = TextView(this)
         botonMas.text = "Cargar más"
         botonMas.setTextColor(Color.WHITE)
-        botonMas.textSize = 18f
+        botonMas.textSize = 16f
         botonMas.setTypeface(null, Typeface.BOLD)
         botonMas.gravity = Gravity.CENTER
-        botonMas.background = Ui.fondo(this, Ui.PILDORA, 18)
+        botonMas.background = Ui.fondo(this, Ui.PILDORA, 14, Ui.BORDE)
         botonMas.visibility = View.GONE
         botonMas.setOnClickListener { cargarMas() }
 
@@ -255,11 +380,6 @@ class MainActivity : Activity() {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
             )
         )
-        val lpMas = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, dp(56), Gravity.BOTTOM
-        )
-        lpMas.bottomMargin = dp(12)
-        marcoGrilla.addView(botonMas, lpMas)
         contenido.addView(
             marcoGrilla,
             LinearLayout.LayoutParams(
@@ -272,14 +392,16 @@ class MainActivity : Activity() {
         barra.orientation = LinearLayout.HORIZONTAL
         barra.setBackgroundColor(Ui.BARRA)
         barra.setPadding(0, dp(8), 0, dp(10))
-        val nombres = listOf("⌂\nInicio", "🔍\nBuscar", "★\nFavoritos", "⚙\nMódulos")
+        val nombres = listOf(
+            "⌂\nInicio", "▦\nCatálogo", "📅\nCalendario", "🔍\nBuscar", "★\nFavoritos", "⚙\nMódulos"
+        )
         for ((i, n) in nombres.withIndex()) {
             val t = TextView(this)
             t.text = n
             t.gravity = Gravity.CENTER
-            t.textSize = 12f
+            t.textSize = 10.5f
             t.setTypeface(null, Typeface.BOLD)
-            t.setOnClickListener { seleccionar(i) }
+            t.setOnClickListener { seleccionar(ordenBarra[i]) }
             pestanas.add(t)
             barra.addView(
                 t,
@@ -287,8 +409,22 @@ class MainActivity : Activity() {
             )
         }
 
-        raiz.addView(
+        construirVistaInicio()
+        val cuerpo = FrameLayout(this)
+        cuerpo.addView(
             contenido,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        cuerpo.addView(
+            vistaInicio,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        raiz.addView(
+            cuerpo,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             )
@@ -304,6 +440,7 @@ class MainActivity : Activity() {
 
         // Acciones
         pModulo.setOnClickListener { dialogoModulo() }
+        pModuloInicio.setOnClickListener { dialogoModulo() }
 
         buscador.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
@@ -330,10 +467,8 @@ class MainActivity : Activity() {
         grilla.setOnScrollListener(object : AbsListView.OnScrollListener {
             override fun onScrollStateChanged(view: AbsListView?, scrollState: Int) {}
             override fun onScroll(view: AbsListView?, first: Int, visible: Int, total: Int) {
-                alFinal = total > 0 && first + visible >= total
-                mostrarBotonMas()
                 if (total <= 0 || first + visible < total - 3) return
-                if (pestana == 0 && seleccion.isNotEmpty() && !cargandoFiltro && !finFiltro) {
+                if (pestana == P_CATALOGO && catalogoRemoto && !cargandoFiltro && !finFiltro) {
                     cargarFiltro(false)
                 } else if (pestana == 1 && consulta.isNotEmpty() && !cargandoBusqueda && !finBusqueda) {
                     cargarBusqueda(false)
@@ -377,11 +512,11 @@ class MainActivity : Activity() {
         if (!modulo.isNullOrEmpty() && modulo != moduloSel && modulosCargados.any { it.nombre == modulo }) {
             moduloSel = modulo
             prefs.edit().putString("modulo_sel", modulo).apply()
-            pModulo.text = modulo + " ▾"
+            fijarTextoModulo(modulo + " ▾")
             generosSel.clear(); tiposSel.clear(); estadosSel.clear()
         }
         seleccion.clear()
-        pestana = 0
+        pestana = P_CATALOGO
         val buscado = normalizarGenero(genero)
         val filtro = filtrosRemotos().firstOrNull { Regex("g[eé]nero|categor|genre").containsMatchIn(it.nombre.lowercase()) }
         val opcion = filtro?.opciones?.keys?.let { claves ->
@@ -430,6 +565,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        reiniciarTemporizadorBanner()
         CrashLog.mostrarSiHay(this)
         val urls = Repositorio.leerUrls(prefs)
         val ver = prefs.getInt("modulos_ver", 0)
@@ -441,6 +577,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(rotarBanner)
+    }
+
     private fun seleccionar(i: Int) {
         if (i == 3) {
             startActivity(Intent(this, ModulosActivity::class.java))
@@ -449,6 +590,23 @@ class MainActivity : Activity() {
         pestana = i
         if (i == 2 && carpetaFavoritos == null) carpetaFavoritos = Favoritos.nombresCarpetas(prefs).firstOrNull()
         actualizar()
+        if (i == P_CATALOGO) asegurarCatalogo()
+        if (i == P_CALENDARIO) cargarCalendario()
+    }
+
+    // Catálogo: si aún no se ha cargado nada, se pide la primera página del módulo elegido
+    private fun asegurarCatalogo() {
+        if (itemsFiltro.isEmpty() && !cargandoFiltro && modulosCargados.isNotEmpty() &&
+            destinosFiltro().isNotEmpty()
+        ) cargarFiltro(true)
+    }
+
+    private fun reiniciarCatalogo() {
+        tokenFiltro++
+        itemsFiltro = emptyList()
+        paginaFiltro = 1
+        finFiltro = false
+        cargandoFiltro = false
     }
 
     private fun recargar(urls: List<String>) {
@@ -459,6 +617,8 @@ class MainActivity : Activity() {
             return
         }
         titulo.text = "Cargando módulos..."
+        cargandoModulos = true
+        if (::mensajeInicio.isInitialized) mensajeInicio.text = "Cargando módulos..."
         Thread {
             // 1) El catálogo de la última vez se muestra al instante
             val guardado = Repositorio.leerCache(urls)
@@ -481,7 +641,11 @@ class MainActivity : Activity() {
 
     private fun aplicarResultado(r: Repositorio.Resultado) {
         modulosCargados = r.modulos
+        cargandoModulos = false
         reiniciarMas()
+        reiniciarCatalogo()
+        horario = emptyList()
+        horarioModulo = null
         todos = r.modulos.flatMap { it.items }
         nombresModulos = r.modulos.map { it.nombre }.distinct()
         // Siempre hay un módulo elegido: el que ya tenías en esta sesión o, si no hay, AnimeAV1 (o el primero de la lista)
@@ -492,9 +656,13 @@ class MainActivity : Activity() {
             else nombresModulos.firstOrNull { it.equals("AnimeAV1", ignoreCase = true) }
                 ?: ordenModulos().firstOrNull()?.second?.firstOrNull() ?: nombresModulos.firstOrNull()
         }
-        pModulo.text = (moduloSel ?: "Módulos") + " ▾"
+        fijarTextoModulo((moduloSel ?: "Módulos") + " ▾")
         reconstruirFiltros()
         actualizar()
+        if (pendienteGenero == null) {
+            if (pestana == P_CATALOGO) cargarFiltro(true)
+            if (pestana == P_CALENDARIO) cargarCalendario()
+        }
         aplicarGeneroPendiente()
     }
 
@@ -522,20 +690,35 @@ class MainActivity : Activity() {
         val favs = Favoritos.leer(prefs)
 
         when (pestana) {
-            0 -> {
-                if (seleccion.isNotEmpty()) {
+            P_INICIO -> {
+                val base = todos.filter { moduloPasa(it) }
+                val ya = base.map { it.id + "|" + it.titulo }.toSet()
+                visibles = base + itemsMas.filter { moduloPasa(it) && (it.id + "|" + it.titulo) !in ya }
+                titulo.text = "Últimos episodios"
+            }
+            P_CATALOGO -> {
+                catalogoRemoto = destinosFiltro().isNotEmpty()
+                if (catalogoRemoto) {
                     visibles = itemsFiltro.filter { moduloPasa(it) }
-                    val texto = seleccion.entries.joinToString(" · ") { it.key + ": " + it.value }
                     titulo.text = when {
-                        visibles.isEmpty() && cargandoFiltro -> "Cargando $texto..."
-                        visibles.isEmpty() -> "Sin resultados en $texto"
-                        else -> texto
+                        visibles.isEmpty() && cargandoFiltro -> "Cargando..."
+                        visibles.isEmpty() -> "Sin resultados"
+                        else -> ""
                     }
                 } else {
-                    val base = todos.filter { pasaFiltrosLocales(it) }
-                    val ya = base.map { it.id + "|" + it.titulo }.toSet()
-                    visibles = base + itemsMas.filter { moduloPasa(it) && (it.id + "|" + it.titulo) !in ya }
-                    titulo.text = "Últimos episodios"
+                    // Módulo sin catálogo propio: se usan los títulos ya cargados
+                    visibles = todos.filter { pasaFiltrosLocales(it) }
+                    titulo.text = if (visibles.isEmpty()) "Sin contenido" else ""
+                }
+            }
+            P_CALENDARIO -> {
+                visibles = horario.firstOrNull { it.first == diaSel }?.second ?: emptyList()
+                titulo.text = when {
+                    cargandoHorario -> "Cargando calendario..."
+                    errorHorario != null -> "No se pudo cargar el calendario: $errorHorario"
+                    horarioModulo != null -> "Horario · $horarioModulo"
+                    modulosCargados.isEmpty() -> "Cargando módulos..."
+                    else -> "Ningún módulo activo tiene calendario. Prueba con AnimeAV1."
                 }
             }
             1 -> {
@@ -597,29 +780,52 @@ class MainActivity : Activity() {
             titulo.text = "Favoritos vacíos. Abre un anime y toca ☆ Favoritos."
         }
 
+        val enInicio = pestana == P_INICIO
+        ponerModoInmersivo(enInicio)
+        contenido.visibility = if (enInicio) View.GONE else View.VISIBLE
+        vistaInicio.visibility = if (enInicio) View.VISIBLE else View.GONE
+        if (enInicio) construirInicio()
+
         cabecera.visibility = View.VISIBLE
         pModulo.visibility = if (pestana == 2) View.GONE else View.VISIBLE
         menuFavoritos.visibility = if (pestana == 2) View.VISIBLE else View.GONE
-        textoLogo.visibility = if (pestana == 2) View.VISIBLE else View.GONE
-        logoAnikai.visibility = if (pestana == 2) View.GONE else View.VISIBLE
+        val tituloPestana = when (pestana) {
+            2 -> "Favoritos"
+            P_CATALOGO -> "Catálogo"
+            P_CALENDARIO -> "Calendario"
+            else -> ""
+        }
+        textoLogo.text = tituloPestana
+        textoLogo.visibility = if (tituloPestana.isNotEmpty()) View.VISIBLE else View.GONE
+        logoAnikai.visibility = if (tituloPestana.isEmpty()) View.VISIBLE else View.GONE
+        lupa.visibility = if (pestana == P_CATALOGO || pestana == P_CALENDARIO) View.VISIBLE else View.GONE
         accionesFavoritos.visibility = View.GONE
         val scrollTabs = contenidoTabsCarpetas()
         scrollTabs.visibility = if (pestana == 2 && Favoritos.nombresCarpetas(prefs).isNotEmpty()) View.VISIBLE else View.GONE
         if (pestana == 2) construirTabsCarpetas()
-        scrollFiltros.visibility =
-            if (pestana == 0 && filtros.childCount > 0) View.VISIBLE else View.GONE
+        actualizarBarraFiltrar()
+        scrollDias.visibility = if (pestana == P_CALENDARIO && horario.isNotEmpty()) View.VISIBLE else View.GONE
         buscador.visibility = if (pestana == 1) View.VISIBLE else View.GONE
+        titulo.visibility =
+            if (pestana == P_CATALOGO && visibles.isNotEmpty()) View.GONE else View.VISIBLE
 
-        grilla.adapter = AdaptadorGrilla(visibles)
-        alFinal = visibles.size <= 9
-        mostrarBotonMas()
-        grilla.post {
-            alFinal = visibles.isNotEmpty() && grilla.lastVisiblePosition >= visibles.size - 1
-            mostrarBotonMas()
+        if (!enInicio) {
+            if (pestana == P_CATALOGO || pestana == P_CALENDARIO) {
+                grilla.numColumns = 2
+                grilla.horizontalSpacing = dp(14)
+                grilla.verticalSpacing = dp(16)
+                grilla.adapter = AdaptadorTarjetas(visibles, pestana == P_CATALOGO)
+            } else {
+                grilla.numColumns = 3
+                grilla.horizontalSpacing = dp(10)
+                grilla.verticalSpacing = dp(14)
+                grilla.adapter = AdaptadorGrilla(visibles)
+            }
         }
+        mostrarBotonMas()
 
         for ((i, t) in pestanas.withIndex()) {
-            t.setTextColor(if (i == pestana) Ui.ROSA else Ui.GRIS)
+            t.setTextColor(if (ordenBarra[i] == pestana) Ui.ROSA else Ui.GRIS)
         }
     }
 
@@ -656,17 +862,22 @@ class MainActivity : Activity() {
             if (nombre == moduloSel) return
             moduloSel = nombre
             prefs.edit().putString("modulo_sel", nombre).apply()
-            pModulo.text = nombre + " ▾"
+            fijarTextoModulo(nombre + " ▾")
             // Cada módulo tiene sus propios filtros: se limpia lo que estaba elegido
             seleccion.clear()
             generosSel.clear(); tiposSel.clear(); estadosSel.clear()
-            tokenFiltro++
-            itemsFiltro = emptyList(); generoDirecto = null
-            cargandoFiltro = false
-            finFiltro = false
+            reiniciarCatalogo()
+            generoDirecto = null
+            horario = emptyList()
+            horarioModulo = null
             reiniciarMas()
             reconstruirFiltros()
-            if (consulta.isNotEmpty()) iniciarBusqueda() else actualizar()
+            when {
+                pestana == P_CATALOGO -> cargarFiltro(true)
+                pestana == P_CALENDARIO -> { actualizar(); cargarCalendario() }
+                consulta.isNotEmpty() -> iniciarBusqueda()
+                else -> actualizar()
+            }
         }
 
         val lista = LinearLayout(this)
@@ -830,8 +1041,24 @@ class MainActivity : Activity() {
                 filtros.addView(p, lpPildora())
             }
         }
+        actualizarBarraFiltrar()
+    }
+
+    // Barra "Filtrar animes": solo en Catálogo; las píldoras se ven cuando está abierta
+    private fun actualizarBarraFiltrar() {
+        if (!::barraFiltrar.isInitialized) return
+        val hay = filtros.childCount > 0
+        barraFiltrar.visibility = if (pestana == P_CATALOGO && hay) View.VISIBLE else View.GONE
         scrollFiltros.visibility =
-            if (pestana == 0 && filtros.childCount > 0) View.VISIBLE else View.GONE
+            if (pestana == P_CATALOGO && hay && filtrosAbiertos) View.VISIBLE else View.GONE
+        val n = if (seleccion.isNotEmpty()) seleccion.size else generosSel.size + tiposSel.size + estadosSel.size
+        textoFiltrar.text = if (n > 0) "Filtrar animes ($n)" else "Filtrar animes"
+        flechaFiltrar.text = if (filtrosAbiertos) "▴" else "▾"
+    }
+
+    private fun fijarTextoModulo(t: String) {
+        pModulo.text = t
+        pModuloInicio.text = t
     }
 
     private fun dialogoFiltroRemoto(f: FiltroUI, boton: TextView) {
@@ -863,11 +1090,18 @@ class MainActivity : Activity() {
         finFiltro = false
         cargandoFiltro = false
         reconstruirFiltros()
-        if (seleccion.isEmpty()) actualizar() else cargarFiltro(true)
+        if (pestana == P_CATALOGO) cargarFiltro(true) else actualizar()
     }
 
     // Módulos que tienen TODAS las opciones elegidas, con los parámetros que hay que mandarle a cada uno
     private fun destinosFiltro(): List<Pair<Modulo, Map<String, String>>> {
+        if (seleccion.isEmpty()) {
+            // Sin filtros: el catálogo normal del módulo elegido
+            val m = modulosCargados.firstOrNull {
+                it.nombre == moduloSel && it.fuente.isNotEmpty() && MotorHub.esFormatoHub(it.fuente)
+            } ?: return emptyList()
+            return listOf(Pair(m, emptyMap<String, String>()))
+        }
         val remotos = filtrosRemotos().associateBy { it.nombre }
         var candidatos: LinkedHashMap<String, Pair<Modulo, LinkedHashMap<String, String>>>? = null
         for ((nombreFiltro, nombreOpcion) in seleccion) {
@@ -889,7 +1123,10 @@ class MainActivity : Activity() {
         if (cargandoFiltro) return
         val destinos = destinosFiltro()
         if (destinos.isEmpty()) {
-            Toast.makeText(this, "Este módulo no tiene esa combinación de filtros", Toast.LENGTH_SHORT).show()
+            if (seleccion.isNotEmpty()) {
+                Toast.makeText(this, "Este módulo no tiene esa combinación de filtros", Toast.LENGTH_SHORT).show()
+            }
+            actualizar()
             return
         }
         cargandoFiltro = true
@@ -1041,7 +1278,7 @@ class MainActivity : Activity() {
     // Se ve solo en Inicio, sin filtros, cuando llegas al final de la lista
     private fun mostrarBotonMas() {
         if (!::botonMas.isInitialized) return
-        val ok = pestana == 0 && seleccion.isEmpty() && alFinal && visibles.isNotEmpty() && moduloMas() != null
+        val ok = pestana == P_INICIO && visibles.isNotEmpty() && moduloMas() != null
         botonMas.visibility = if (ok) View.VISIBLE else View.GONE
     }
 
@@ -1281,6 +1518,402 @@ class MainActivity : Activity() {
         startActivity(intent)
     }
 
+
+    // El banner del inicio llega hasta arriba, por detrás de la barra de estado. En las demás pestañas
+    // todo queda como antes (así el teclado de la búsqueda sigue funcionando bien).
+    private fun ponerModoInmersivo(activar: Boolean) {
+        if (activar == inmersivo) return
+        inmersivo = activar
+        if (activar) {
+            window.statusBarColor = Color.TRANSPARENT
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        } else {
+            window.statusBarColor = colorEstadoOriginal
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+        }
+    }
+
+    // ---------- Inicio: banner en carrusel + últimos episodios ----------
+
+    private fun construirVistaInicio() {
+        val ancho = resources.displayMetrics.widthPixels
+        altoBanner = (ancho * 1.3f).toInt()
+
+        vistaInicio = ScrollView(this)
+        vistaInicio.isVerticalScrollBarEnabled = false
+        vistaInicio.setBackgroundColor(Ui.FONDO)
+
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+
+        // Banner: dos imágenes que se deslizan una sobre otra
+        bannerContenedor = FrameLayout(this)
+        bannerContenedor.setBackgroundColor(Ui.FONDO)
+        bannerA = ImageView(this)
+        bannerA.scaleType = ImageView.ScaleType.CENTER_CROP
+        bannerB = ImageView(this)
+        bannerB.scaleType = ImageView.ScaleType.CENTER_CROP
+        bannerB.visibility = View.INVISIBLE
+        val llena = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        )
+        bannerContenedor.addView(bannerA, llena)
+        bannerContenedor.addView(bannerB, FrameLayout.LayoutParams(llena))
+
+        // Sombra arriba (para que se lean los botones) y degradado abajo (se mezcla con el fondo)
+        val sombraArriba = View(this)
+        sombraArriba.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.argb(150, 0, 0, 0), Color.TRANSPARENT)
+        )
+        bannerContenedor.addView(
+            sombraArriba, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, altoEstado + dp(70))
+        )
+        val degradado = View(this)
+        degradado.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.TRANSPARENT, Color.argb(170, 18, 16, 28), Ui.FONDO)
+        )
+        bannerContenedor.addView(
+            degradado,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (altoBanner * 0.45f).toInt(), Gravity.BOTTOM)
+        )
+
+        // Título del anime y puntos del carrusel
+        val cajaTexto = LinearLayout(this)
+        cajaTexto.orientation = LinearLayout.VERTICAL
+        cajaTexto.gravity = Gravity.CENTER_HORIZONTAL
+        cajaTexto.setPadding(dp(20), 0, dp(20), 0)
+        bannerTitulo = TextView(this)
+        bannerTitulo.setTextColor(Color.WHITE)
+        bannerTitulo.textSize = 28f
+        bannerTitulo.setTypeface(null, Typeface.BOLD)
+        bannerTitulo.gravity = Gravity.CENTER
+        bannerTitulo.maxLines = 2
+        bannerTitulo.ellipsize = TextUtils.TruncateAt.END
+        bannerTitulo.setShadowLayer(8f, 0f, 2f, Color.BLACK)
+        cajaTexto.addView(bannerTitulo)
+        bannerSub = TextView(this)
+        bannerSub.setTextColor(Ui.ROSA)
+        bannerSub.textSize = 15f
+        bannerSub.setTypeface(null, Typeface.BOLD)
+        bannerSub.gravity = Gravity.CENTER
+        bannerSub.maxLines = 1
+        bannerSub.setPadding(0, dp(4), 0, 0)
+        cajaTexto.addView(bannerSub)
+        bannerPuntos = LinearLayout(this)
+        bannerPuntos.orientation = LinearLayout.HORIZONTAL
+        bannerPuntos.gravity = Gravity.CENTER
+        bannerPuntos.setPadding(0, dp(12), 0, 0)
+        cajaTexto.addView(bannerPuntos)
+        val lpTexto = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
+        )
+        lpTexto.bottomMargin = dp(14)
+        bannerContenedor.addView(cajaTexto, lpTexto)
+
+        // Arriba a la derecha: buscar y selector de módulos (el selector sigue igual que antes)
+        val arriba = LinearLayout(this)
+        arriba.orientation = LinearLayout.HORIZONTAL
+        arriba.gravity = Gravity.CENTER_VERTICAL
+        val lupaInicio = TextView(this)
+        lupaInicio.text = "🔍"
+        lupaInicio.textSize = 22f
+        lupaInicio.gravity = Gravity.CENTER
+        lupaInicio.setPadding(dp(10), dp(4), dp(10), dp(4))
+        lupaInicio.setOnClickListener { seleccionar(1) }
+        arriba.addView(lupaInicio)
+        pModuloInicio = Ui.pildora(this, "Módulos ▾", 14f)
+        pModuloInicio.background = Ui.fondo(this, Color.argb(150, 0, 0, 0), 22, Color.argb(90, 255, 255, 255))
+        arriba.addView(pModuloInicio)
+        val lpArriba = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        )
+        lpArriba.topMargin = altoEstado + dp(8)
+        lpArriba.rightMargin = dp(12)
+        bannerContenedor.addView(arriba, lpArriba)
+
+        // Tocar el banner abre el anime; deslizar de lado cambia de anime
+        var inicioX = 0f
+        var inicioY = 0f
+        bannerContenedor.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    inicioX = ev.x
+                    inicioY = ev.y
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = Math.abs(ev.x - inicioX)
+                    val dy = Math.abs(ev.y - inicioY)
+                    if (dx > dp(10) && dx > dy) v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = ev.x - inicioX
+                    val dy = ev.y - inicioY
+                    val n = bannerItems.size
+                    if (Math.abs(dx) > dp(40) && Math.abs(dx) > Math.abs(dy)) {
+                        if (n > 1) {
+                            if (dx < 0) mostrarBanner((bannerIdx + 1) % n, 1)
+                            else mostrarBanner((bannerIdx - 1 + n) % n, -1)
+                            reiniciarTemporizadorBanner()
+                        }
+                    } else if (Math.abs(dx) < dp(10) && Math.abs(dy) < dp(10)) {
+                        bannerItems.getOrNull(bannerIdx)?.let { abrirDetalle(it) }
+                    }
+                }
+            }
+            true
+        }
+        col.addView(
+            bannerContenedor,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, altoBanner)
+        )
+
+        // Últimos episodios
+        tituloUltimos = TextView(this)
+        tituloUltimos.text = "Últimos episodios"
+        tituloUltimos.setTextColor(Color.WHITE)
+        tituloUltimos.textSize = 22f
+        tituloUltimos.setTypeface(null, Typeface.BOLD)
+        tituloUltimos.setPadding(dp(16), dp(6), dp(16), dp(12))
+        col.addView(tituloUltimos)
+
+        mensajeInicio = TextView(this)
+        mensajeInicio.setTextColor(Ui.GRIS)
+        mensajeInicio.textSize = 15f
+        mensajeInicio.setPadding(dp(16), dp(6), dp(16), dp(12))
+        mensajeInicio.visibility = View.GONE
+        col.addView(mensajeInicio)
+
+        filaUltimos = LinearLayout(this)
+        filaUltimos.orientation = LinearLayout.HORIZONTAL
+        filaUltimos.setPadding(dp(16), 0, dp(4), 0)
+        scrollFila = HorizontalScrollView(this)
+        scrollFila.isHorizontalScrollBarEnabled = false
+        scrollFila.addView(filaUltimos)
+        col.addView(
+            scrollFila,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        val espacio = View(this)
+        col.addView(espacio, LinearLayout.LayoutParams(1, dp(28)))
+
+        vistaInicio.addView(
+            col,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    // Se llama cada vez que cambia la lista del inicio
+    private fun construirInicio() {
+        val candidatos = visibles.filter { it.portada.isNotBlank() }.distinctBy { it.titulo }.take(6)
+        val claves = candidatos.map { it.id + "|" + it.titulo }
+        if (claves != bannerClaves) {
+            bannerClaves = claves
+            bannerItems = candidatos
+            bannerIdx = 0
+            val lp = bannerContenedor.layoutParams
+            lp.height = if (candidatos.isEmpty()) altoEstado + dp(80) else altoBanner
+            bannerContenedor.layoutParams = lp
+            fijarBanner()
+            reiniciarTemporizadorBanner()
+        }
+
+        val vacio = visibles.isEmpty()
+        mensajeInicio.visibility = if (vacio) View.VISIBLE else View.GONE
+        mensajeInicio.text = when {
+            todos.isEmpty() && cargandoModulos -> "Cargando módulos..."
+            todos.isEmpty() -> "Sin contenido. Toca Módulos para agregar uno."
+            else -> "Sin resultados en este módulo"
+        }
+        tituloUltimos.visibility = if (vacio) View.GONE else View.VISIBLE
+        construirFilaUltimos()
+    }
+
+    // Muestra el primer anime del carrusel sin animación
+    private fun fijarBanner() {
+        bannerA.animate().cancel()
+        bannerB.animate().cancel()
+        bannerA.translationX = 0f
+        bannerB.translationX = 0f
+        bannerA.visibility = View.VISIBLE
+        bannerB.visibility = View.INVISIBLE
+        bannerFrenteA = true
+        val item = bannerItems.getOrNull(0)
+        if (item == null) {
+            bannerA.setImageDrawable(null)
+            bannerTitulo.text = ""
+            bannerSub.text = ""
+            bannerSub.visibility = View.GONE
+            bannerPuntos.removeAllViews()
+            return
+        }
+        ImageLoader.cargarBanner(item.portada, bannerA)
+        ponerTextoBanner(item)
+        pintarPuntos()
+    }
+
+    private fun ponerTextoBanner(item: Item) {
+        bannerTitulo.text = item.titulo
+        val etiqueta = if (item.ultimo.isNotEmpty()) item.ultimo else (item.episodios.lastOrNull()?.titulo ?: "")
+        bannerSub.text = etiqueta
+        bannerSub.visibility = if (etiqueta.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun pintarPuntos() {
+        bannerPuntos.removeAllViews()
+        if (bannerItems.size < 2) return
+        for (i in bannerItems.indices) {
+            val activo = i == bannerIdx
+            val punto = View(this)
+            punto.background = Ui.fondo(this, if (activo) Color.WHITE else Color.argb(110, 255, 255, 255), 3)
+            val lp = LinearLayout.LayoutParams(if (activo) dp(18) else dp(6), dp(6))
+            lp.setMargins(dp(3), 0, dp(3), 0)
+            bannerPuntos.addView(punto, lp)
+        }
+    }
+
+    // Pasa al anime i deslizando la imagen (dir = 1 entra por la derecha, -1 por la izquierda)
+    private fun mostrarBanner(i: Int, dir: Int) {
+        val item = bannerItems.getOrNull(i) ?: return
+        val entra = if (bannerFrenteA) bannerB else bannerA
+        val sale = if (bannerFrenteA) bannerA else bannerB
+        bannerFrenteA = !bannerFrenteA
+        bannerIdx = i
+        ImageLoader.cargarBanner(item.portada, entra)
+        ponerTextoBanner(item)
+        pintarPuntos()
+        val w = bannerContenedor.width.toFloat().let { if (it > 0f) it else resources.displayMetrics.widthPixels.toFloat() }
+        entra.animate().cancel()
+        sale.animate().cancel()
+        entra.visibility = View.VISIBLE
+        entra.translationX = dir * w
+        entra.animate().translationX(0f).setDuration(380).start()
+        sale.animate().translationX(-dir * w).setDuration(380).start()
+    }
+
+    // El carrusel cambia solo cada 4 segundos
+    private fun reiniciarTemporizadorBanner() {
+        handler.removeCallbacks(rotarBanner)
+        handler.postDelayed(rotarBanner, 4000)
+    }
+
+    private fun construirFilaUltimos() {
+        val xAnterior = scrollFila.scrollX
+        filaUltimos.removeAllViews()
+        val ancho = (resources.displayMetrics.widthPixels * 0.38f).toInt()
+        val alto = ancho * 3 / 2
+        for (item in visibles) {
+            val tarjeta = LinearLayout(this)
+            tarjeta.orientation = LinearLayout.VERTICAL
+
+            val img = ImageView(this)
+            img.scaleType = ImageView.ScaleType.CENTER_CROP
+            img.background = Ui.fondo(this, Ui.PILDORA, 14)
+            Ui.redondear(img, dp(14).toFloat())
+            tarjeta.addView(img, LinearLayout.LayoutParams(ancho, alto))
+            ImageLoader.cargar(item.portada, img)
+
+            val txt = TextView(this)
+            txt.text = item.titulo
+            txt.setTextColor(Color.WHITE)
+            txt.textSize = 15f
+            txt.setTypeface(null, Typeface.BOLD)
+            txt.maxLines = 1
+            txt.ellipsize = TextUtils.TruncateAt.END
+            txt.setPadding(dp(2), dp(8), 0, 0)
+            tarjeta.addView(txt)
+
+            val etiqueta = if (item.ultimo.isNotEmpty()) item.ultimo else (item.episodios.lastOrNull()?.titulo ?: "")
+            if (etiqueta.isNotEmpty()) {
+                val ep = TextView(this)
+                ep.text = etiqueta
+                ep.setTextColor(Ui.GRIS)
+                ep.textSize = 13f
+                ep.maxLines = 1
+                ep.setPadding(dp(2), dp(2), 0, 0)
+                tarjeta.addView(ep)
+            }
+            tarjeta.setOnClickListener { abrirDetalle(item) }
+            val lp = LinearLayout.LayoutParams(ancho, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.rightMargin = dp(12)
+            filaUltimos.addView(tarjeta, lp)
+        }
+        // Al final de la fila: "Cargar más" (trae los días anteriores)
+        filaUltimos.addView(botonMas, LinearLayout.LayoutParams(ancho, alto))
+        scrollFila.post { scrollFila.scrollTo(xAnterior, 0) }
+    }
+
+    // ---------- Calendario ----------
+
+    private fun nombreDiaHoy(): String {
+        val n = listOf("Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
+        return n[java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK) - 1]
+    }
+
+    // El módulo elegido si tiene calendario (schedule()); si no, el primero que lo tenga
+    private fun moduloCalendario(): Modulo? {
+        fun tiene(m: Modulo) = m.fuente.isNotEmpty() && MotorHub.esFormatoHub(m.fuente) &&
+            Regex("""\bschedule\s*\(""").containsMatchIn(m.fuente)
+        return modulosCargados.firstOrNull { it.nombre == moduloSel && tiene(it) }
+            ?: modulosCargados.firstOrNull { tiene(it) }
+    }
+
+    private fun cargarCalendario() {
+        if (cargandoHorario) return
+        val m = moduloCalendario()
+        if (m == null) {
+            horario = emptyList()
+            horarioModulo = null
+            errorHorario = null
+            actualizar()
+            return
+        }
+        if (horarioModulo == m.nombre && horario.isNotEmpty()) return
+        cargandoHorario = true
+        errorHorario = null
+        actualizar()
+        Thread {
+            var res: List<Pair<String, List<Item>>> = emptyList()
+            var error: String? = null
+            try {
+                res = MotorHub.horario(m.fuente)
+            } catch (e: Exception) {
+                error = e.message ?: "error"
+            }
+            val fallo = error
+            runOnUiThread {
+                cargandoHorario = false
+                horario = res
+                horarioModulo = if (res.isNotEmpty()) m.nombre else null
+                errorHorario = if (res.isEmpty()) (fallo ?: "sin datos") else null
+                if (res.isNotEmpty()) {
+                    Repositorio.agregarARegistro(res.flatMap { it.second })
+                    val hoy = nombreDiaHoy()
+                    diaSel = if (res.any { it.first == hoy }) hoy else res.first().first
+                }
+                reconstruirDias()
+                actualizar()
+            }
+        }.start()
+    }
+
+    private fun reconstruirDias() {
+        dias.removeAllViews()
+        for (entrada in horario) {
+            val dia = entrada.first
+            val p = Ui.pildora(this, dia, 14f)
+            if (dia == diaSel) p.background = Ui.fondo(this, Ui.ROSA, 22)
+            p.setOnClickListener {
+                diaSel = dia
+                reconstruirDias()
+                actualizar()
+            }
+            dias.addView(p, lpPildora())
+        }
+    }
+
     private inner class AdaptadorGrilla(private val items: List<Item>) : BaseAdapter() {
 
         private val ancho = (resources.displayMetrics.widthPixels - dp(14) * 2 - dp(10) * 2) / 3
@@ -1328,6 +1961,87 @@ class MainActivity : Activity() {
             ep.setPadding(dp(2), dp(2), 0, 0)
             celda.addView(ep)
 
+            return celda
+        }
+    }
+
+    // Tarjetas grandes en 2 columnas (Catálogo y Calendario). En el catálogo llevan insignias de tipo y estado.
+    private inner class AdaptadorTarjetas(
+        private val items: List<Item>,
+        private val insignias: Boolean
+    ) : BaseAdapter() {
+
+        private val alto = ((resources.displayMetrics.widthPixels - dp(14) * 2 - dp(14)) / 2) * 7 / 5
+
+        override fun getCount() = items.size
+        override fun getItem(position: Int): Any = items[position]
+        override fun getItemId(position: Int) = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val item = items[position]
+            val celda = LinearLayout(this@MainActivity)
+            celda.orientation = LinearLayout.VERTICAL
+
+            val marco = FrameLayout(this@MainActivity)
+            val img = ImageView(this@MainActivity)
+            img.scaleType = ImageView.ScaleType.CENTER_CROP
+            img.background = Ui.fondo(this@MainActivity, Ui.PILDORA, 12)
+            Ui.redondear(img, dp(12).toFloat())
+            marco.addView(
+                img, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            )
+            ImageLoader.cargar(item.portada, img)
+
+            if (insignias) {
+                val etiquetas = listOf(item.tipo, item.estado).filter { it.isNotBlank() }
+                if (etiquetas.isNotEmpty()) {
+                    val caja = LinearLayout(this@MainActivity)
+                    caja.orientation = LinearLayout.VERTICAL
+                    for (e in etiquetas) {
+                        val b = TextView(this@MainActivity)
+                        b.text = e
+                        b.setTextColor(Color.WHITE)
+                        b.textSize = 12f
+                        b.setTypeface(null, Typeface.BOLD)
+                        b.maxLines = 1
+                        b.setPadding(dp(10), dp(4), dp(10), dp(4))
+                        b.background = Ui.fondo(this@MainActivity, Color.rgb(226, 18, 36), 10)
+                        val lpb = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                        lpb.bottomMargin = dp(4)
+                        caja.addView(b, lpb)
+                    }
+                    val lpc = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT
+                    )
+                    lpc.setMargins(dp(8), dp(8), 0, 0)
+                    marco.addView(caja, lpc)
+                }
+            }
+            celda.addView(marco, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, alto))
+
+            val txt = TextView(this@MainActivity)
+            txt.text = item.titulo
+            txt.setTextColor(Color.WHITE)
+            txt.textSize = 16f
+            txt.setTypeface(null, Typeface.BOLD)
+            txt.maxLines = 2
+            txt.ellipsize = TextUtils.TruncateAt.END
+            txt.setPadding(dp(2), dp(8), 0, 0)
+            celda.addView(txt)
+
+            val sub = item.ultimo.ifEmpty { item.generos.take(2).joinToString(" · ") }
+            if (sub.isNotEmpty()) {
+                val st = TextView(this@MainActivity)
+                st.text = sub
+                st.setTextColor(Ui.GRIS)
+                st.textSize = 13f
+                st.maxLines = 1
+                st.ellipsize = TextUtils.TruncateAt.END
+                st.setPadding(dp(2), dp(2), 0, 0)
+                celda.addView(st)
+            }
             return celda
         }
     }

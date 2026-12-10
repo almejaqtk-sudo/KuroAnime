@@ -318,6 +318,22 @@ object MotorHub {
         }
     }
 
+    // Calendario: el módulo debe definir schedule() y devolver [{ day, items: [{ title, url, cover... }] }]
+    fun horario(codigo: String): List<Pair<String, List<Item>>> {
+        val clave = claveDe(codigo)
+        val nombre = info(codigo).optString("name", "Módulo")
+        val arr = JSONArray(llamar(clave, codigo, "schedule", "[]"))
+        val out = mutableListOf<Pair<String, List<Item>>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val dia = o.optString("day", "")
+            val lista = o.optJSONArray("items") ?: continue
+            val items = itemsDeTexto(lista.toString(), nombre, codigo)
+            if (dia.isNotEmpty() && items.isNotEmpty()) out.add(Pair(dia, items))
+        }
+        return out
+    }
+
     // Búsqueda por nombre en el sitio. Devuelve null si el módulo no sabe buscar.
     fun buscar(codigo: String, consulta: String, filtros: Map<String, String>, pagina: Int): List<Item>? {
         if (!esFormatoHub(codigo)) return null

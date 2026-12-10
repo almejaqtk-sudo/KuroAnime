@@ -136,6 +136,30 @@ object ImageLoader {
         }
     }
 
+    // Para el banner del inicio: ocupa todo el ancho de la pantalla, así que se lee a mayor calidad (800 px).
+    // Muestra primero la versión pequeña y la cambia por la grande cuando está lista.
+    fun cargarBanner(url: String, vista: ImageView) {
+        val clave = url + "#banner"
+        vista.tag = clave
+        vista.setImageDrawable(null)
+        if (url.isEmpty()) return
+        cache.get(clave)?.let { vista.setImageBitmap(it); return }
+        pool.execute {
+            try {
+                val chica = obtener(url) ?: return@execute
+                vista.post { if (vista.tag == clave && vista.drawable == null) vista.setImageBitmap(chica) }
+                val archivo = File(dir(), nombreArchivo(url))
+                val grande = if (archivo.exists()) decodificar(archivo.readBytes(), 800) else null
+                if (grande != null) {
+                    cache.put(clave, grande)
+                    vista.post { if (vista.tag == clave) vista.setImageBitmap(grande) }
+                }
+            } catch (e: Exception) {
+                // se queda la versión pequeña
+            }
+        }
+    }
+
     fun cargarDesenfocada(url: String, vista: ImageView) = poner(url + "#borrosa", url, vista, true)
 
     private fun poner(clave: String, url: String, vista: ImageView, borrosa: Boolean) {
