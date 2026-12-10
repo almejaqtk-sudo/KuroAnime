@@ -3,6 +3,7 @@ package com.mistream.app
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
@@ -293,10 +294,7 @@ class MainActivity : Activity() {
         flechaFiltrar.setTextColor(Color.WHITE)
         flechaFiltrar.background = Ui.fondo(this, Ui.BORDE, 18)
         barraFiltrar.addView(flechaFiltrar, LinearLayout.LayoutParams(dp(36), dp(36)))
-        barraFiltrar.setOnClickListener {
-            filtrosAbiertos = !filtrosAbiertos
-            actualizarBarraFiltrar()
-        }
+        barraFiltrar.setOnClickListener { abrirHojaFiltros() }
         val lpBarraFiltrar = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -748,16 +746,17 @@ class MainActivity : Activity() {
         if (enInicio) construirInicio()
 
         cabecera.visibility = View.VISIBLE
-        pModulo.visibility = if (pestana == 2) View.GONE else View.VISIBLE
+        // En Catálogo no se muestra el selector de módulo (se cambia desde Inicio)
+        pModulo.visibility = if (pestana == 2 || pestana == P_CATALOGO) View.GONE else View.VISIBLE
         menuFavoritos.visibility = if (pestana == 2) View.VISIBLE else View.GONE
         val tituloPestana = when (pestana) {
             2 -> "Favoritos"
-            P_CATALOGO -> "Catálogo"
             else -> ""
         }
         textoLogo.text = tituloPestana
         textoLogo.visibility = if (tituloPestana.isNotEmpty()) View.VISIBLE else View.GONE
-        logoAnikai.visibility = if (tituloPestana.isEmpty()) View.VISIBLE else View.GONE
+        // En Catálogo no hay título ni logo: solo queda la lupa
+        logoAnikai.visibility = if (tituloPestana.isEmpty() && pestana != P_CATALOGO) View.VISIBLE else View.GONE
         lupa.visibility = if (pestana == P_CATALOGO) View.VISIBLE else View.GONE
         accionesFavoritos.visibility = View.GONE
         val scrollTabs = contenidoTabsCarpetas()
@@ -1005,11 +1004,11 @@ class MainActivity : Activity() {
         if (!::barraFiltrar.isInitialized) return
         val hay = filtros.childCount > 0
         barraFiltrar.visibility = if (pestana == P_CATALOGO && hay) View.VISIBLE else View.GONE
-        scrollFiltros.visibility =
-            if (pestana == P_CATALOGO && hay && filtrosAbiertos) View.VISIBLE else View.GONE
+        // Las píldoras sueltas ya no se muestran: los filtros se eligen en la hoja "Filtrar"
+        scrollFiltros.visibility = View.GONE
         val n = if (seleccion.isNotEmpty()) seleccion.size else generosSel.size + tiposSel.size + estadosSel.size
         textoFiltrar.text = if (n > 0) "Filtrar animes ($n)" else "Filtrar animes"
-        flechaFiltrar.text = if (filtrosAbiertos) "▴" else "▾"
+        flechaFiltrar.text = "▾"
     }
 
     private fun fijarTextoModulo(t: String) {
@@ -1129,6 +1128,210 @@ class MainActivity : Activity() {
                 if (!primera) grilla.setSelection(posicion)
             }
         }.start()
+    }
+
+    // ---------- Hoja "Filtrar" (panel inferior con chips) ----------
+
+    private fun filtrosLocales(): List<Triple<String, List<String>, MutableSet<String>>> {
+        val base = todos.filter { moduloPasa(it) }
+        return listOf(
+            Triple("Género", base.flatMap { it.generos }.distinct().sorted(), generosSel),
+            Triple("Tipo", base.map { it.tipo }.filter { it.isNotEmpty() }.distinct().sorted(), tiposSel),
+            Triple("Estado", base.map { it.estado }.filter { it.isNotEmpty() }.distinct().sorted(), estadosSel)
+        )
+    }
+
+    private fun chipFiltro(texto: String, marcado: Boolean, alTocar: () -> Unit): TextView {
+        val t = TextView(this)
+        t.text = texto
+        t.textSize = 15f
+        t.setTextColor(Color.WHITE)
+        t.setTypeface(null, if (marcado) Typeface.BOLD else Typeface.NORMAL)
+        t.setPadding(dp(18), dp(10), dp(18), dp(10))
+        t.background = if (marcado) Ui.fondo(this, Ui.ROSA, 22)
+        else Ui.fondo(this, Color.parseColor("#26222F"), 22, Ui.BORDE)
+        t.setOnClickListener { alTocar() }
+        return t
+    }
+
+    private fun abrirHojaFiltros() {
+        val remotos = filtrosRemotos()
+        val locales = if (remotos.isEmpty()) filtrosLocales().filter { it.second.isNotEmpty() } else emptyList()
+        if (remotos.isEmpty() && locales.isEmpty()) return
+
+        // Lo elegido se guarda aparte y solo se aplica con "Ver animes"
+        val tmpRemoto = LinkedHashMap<String, String>(seleccion)
+        val tmpLocal = LinkedHashMap<String, MutableSet<String>>()
+        for (l in locales) tmpLocal[l.first] = l.third.toMutableSet()
+
+        val dialogo = android.app.Dialog(this)
+        dialogo.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val radio = dp(26).toFloat()
+        val hoja = LinearLayout(this)
+        hoja.orientation = LinearLayout.VERTICAL
+        val fondoHoja = GradientDrawable()
+        fondoHoja.setColor(Color.parseColor("#17141F"))
+        fondoHoja.cornerRadii = floatArrayOf(radio, radio, radio, radio, 0f, 0f, 0f, 0f)
+        hoja.background = fondoHoja
+        hoja.setPadding(dp(18), dp(10), dp(18), dp(16))
+
+        // Asa superior
+        val asa = View(this)
+        asa.background = Ui.fondo(this, Color.parseColor("#4A4658"), 3)
+        val lpAsa = LinearLayout.LayoutParams(dp(44), dp(5))
+        lpAsa.gravity = Gravity.CENTER_HORIZONTAL
+        lpAsa.bottomMargin = dp(6)
+        hoja.addView(asa, lpAsa)
+
+        // Título + cerrar
+        val cabeza = LinearLayout(this)
+        cabeza.orientation = LinearLayout.HORIZONTAL
+        cabeza.gravity = Gravity.CENTER_VERTICAL
+        val tit = TextView(this)
+        tit.text = "Filtrar"
+        tit.setTextColor(Color.WHITE)
+        tit.textSize = 26f
+        tit.setTypeface(null, Typeface.BOLD)
+        cabeza.addView(tit, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val cerrar = TextView(this)
+        cerrar.text = "✕"
+        cerrar.setTextColor(Color.WHITE)
+        cerrar.textSize = 22f
+        cerrar.gravity = Gravity.CENTER
+        cerrar.setPadding(dp(10), dp(6), dp(6), dp(6))
+        cerrar.setOnClickListener { dialogo.dismiss() }
+        cabeza.addView(cerrar)
+        hoja.addView(cabeza)
+
+        // Un bloque de chips por cada filtro
+        val cuerpo = LinearLayout(this)
+        cuerpo.orientation = LinearLayout.VERTICAL
+        val refrescos = mutableListOf<() -> Unit>()
+
+        fun seccion(nombre: String, opciones: List<String>, marcada: (String) -> Boolean, alTocar: (String) -> Unit) {
+            val encabezado = TextView(this)
+            encabezado.text = nombre
+            encabezado.setTextColor(Color.WHITE)
+            encabezado.textSize = 20f
+            encabezado.setTypeface(null, Typeface.BOLD)
+            encabezado.setPadding(0, dp(20), 0, dp(10))
+            cuerpo.addView(encabezado)
+            val flujo = FlujoChips(this, dp(8), dp(10))
+            fun rellenar() {
+                flujo.removeAllViews()
+                for (o in opciones) {
+                    flujo.addView(chipFiltro(o, marcada(o)) {
+                        alTocar(o)
+                        rellenar()
+                    })
+                }
+            }
+            rellenar()
+            refrescos.add { rellenar() }
+            cuerpo.addView(
+                flujo,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+
+        for (f in remotos) {
+            seccion(f.nombre, f.opciones.keys.toList(), { tmpRemoto[f.nombre] == it }) { o ->
+                if (tmpRemoto[f.nombre] == o) {
+                    tmpRemoto.remove(f.nombre)
+                } else {
+                    tmpRemoto[f.nombre] = o
+                }
+            }
+        }
+        for (l in locales) {
+            val set = tmpLocal.getValue(l.first)
+            seccion(l.first, l.second, { set.contains(it) }) { o ->
+                if (set.contains(o)) {
+                    set.remove(o)
+                } else {
+                    set.add(o)
+                }
+            }
+        }
+
+        val maxAlto = (resources.displayMetrics.heightPixels * 0.62f).toInt()
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                super.onMeasure(
+                    widthMeasureSpec,
+                    View.MeasureSpec.makeMeasureSpec(maxAlto, View.MeasureSpec.AT_MOST)
+                )
+            }
+        }
+        scroll.isVerticalScrollBarEnabled = false
+        scroll.addView(cuerpo)
+        hoja.addView(scroll)
+
+        // Botones: Limpiar / Ver animes
+        val pie = LinearLayout(this)
+        pie.orientation = LinearLayout.HORIZONTAL
+        val limpiar = TextView(this)
+        limpiar.text = "Limpiar"
+        limpiar.setTextColor(Color.WHITE)
+        limpiar.textSize = 17f
+        limpiar.setTypeface(null, Typeface.BOLD)
+        limpiar.gravity = Gravity.CENTER
+        limpiar.background = Ui.fondo(this, Color.parseColor("#2E2A3A"), 28)
+        val ver = TextView(this)
+        ver.text = "Ver animes"
+        ver.setTextColor(Color.WHITE)
+        ver.textSize = 17f
+        ver.setTypeface(null, Typeface.BOLD)
+        ver.gravity = Gravity.CENTER
+        ver.background = Ui.fondo(this, Ui.ROSA, 28)
+        val lpLimpiar = LinearLayout.LayoutParams(0, dp(54), 1f)
+        lpLimpiar.rightMargin = dp(6)
+        val lpVer = LinearLayout.LayoutParams(0, dp(54), 1f)
+        lpVer.leftMargin = dp(6)
+        pie.addView(limpiar, lpLimpiar)
+        pie.addView(ver, lpVer)
+        val lpPie = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        lpPie.topMargin = dp(16)
+        hoja.addView(pie, lpPie)
+
+        limpiar.setOnClickListener {
+            tmpRemoto.clear()
+            for (s in tmpLocal.values) s.clear()
+            for (r in refrescos) r()
+        }
+        ver.setOnClickListener {
+            dialogo.dismiss()
+            if (remotos.isNotEmpty()) {
+                seleccion.clear()
+                seleccion.putAll(tmpRemoto)
+                val gd = generoDirecto
+                if (gd != null && !tmpRemoto.values.contains(gd.first)) generoDirecto = null
+                aplicarSeleccion()
+            } else {
+                for (l in locales) {
+                    l.third.clear()
+                    l.third.addAll(tmpLocal.getValue(l.first))
+                }
+                reconstruirFiltros()
+                actualizar()
+            }
+        }
+
+        dialogo.setContentView(hoja)
+        val ventana = dialogo.window
+        if (ventana != null) {
+            ventana.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            ventana.setGravity(Gravity.BOTTOM)
+            ventana.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            val atributos = ventana.attributes
+            atributos.windowAnimations = android.R.style.Animation_InputMethod
+            ventana.attributes = atributos
+        }
+        dialogo.show()
     }
 
     private fun dialogoFiltroLocal(
@@ -1936,6 +2139,58 @@ class MainActivity : Activity() {
                 celda.addView(st)
             }
             return celda
+        }
+    }
+}
+
+// Acomoda las vistas hijas de izquierda a derecha y salta de renglón cuando ya no caben
+private class FlujoChips(ctx: Context, private val sepH: Int, private val sepV: Int) : ViewGroup(ctx) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val ancho = View.MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+        var x = 0
+        var y = 0
+        var altoFila = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == View.GONE) continue
+            c.measure(
+                View.MeasureSpec.makeMeasureSpec(ancho, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val w = c.measuredWidth
+            val h = c.measuredHeight
+            if (x > 0 && x + w > ancho) {
+                x = 0
+                y += altoFila + sepV
+                altoFila = 0
+            }
+            x += w + sepH
+            if (h > altoFila) altoFila = h
+        }
+        setMeasuredDimension(
+            View.MeasureSpec.getSize(widthMeasureSpec),
+            paddingTop + y + altoFila + paddingBottom
+        )
+    }
+
+    override fun onLayout(cambio: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val ancho = r - l - paddingLeft - paddingRight
+        var x = 0
+        var y = 0
+        var altoFila = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == View.GONE) continue
+            val w = c.measuredWidth
+            val h = c.measuredHeight
+            if (x > 0 && x + w > ancho) {
+                x = 0
+                y += altoFila + sepV
+                altoFila = 0
+            }
+            c.layout(paddingLeft + x, paddingTop + y, paddingLeft + x + w, paddingTop + y + h)
+            x += w + sepH
+            if (h > altoFila) altoFila = h
         }
     }
 }
