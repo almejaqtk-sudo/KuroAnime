@@ -136,8 +136,8 @@ object ImageLoader {
         }
     }
 
-    // Para el banner del inicio: ocupa todo el ancho de la pantalla, así que se lee a mayor calidad (800 px).
-    // Muestra primero la versión pequeña y la cambia por la grande cuando está lista.
+    // Para el banner del inicio: ocupa todo el ancho de la pantalla, así que se decodifica al menos a ese ancho
+    // (antes eran 800 px y se estiraba, por eso se veía borroso). Solo muestra la versión pequeña si la grande falla.
     fun cargarBanner(url: String, vista: ImageView) {
         val clave = url + "#banner"
         vista.tag = clave
@@ -147,15 +147,17 @@ object ImageLoader {
         pool.execute {
             try {
                 val chica = obtener(url) ?: return@execute
-                vista.post { if (vista.tag == clave && vista.drawable == null) vista.setImageBitmap(chica) }
+                val anchoPantalla = KuroApp.contexto.resources.displayMetrics.widthPixels.coerceAtLeast(1080)
                 val archivo = File(dir(), nombreArchivo(url))
-                val grande = if (archivo.exists()) decodificar(archivo.readBytes(), 800) else null
+                val grande = if (archivo.exists()) decodificar(archivo.readBytes(), anchoPantalla) else null
                 if (grande != null) {
                     cache.put(clave, grande)
                     vista.post { if (vista.tag == clave) vista.setImageBitmap(grande) }
+                } else {
+                    vista.post { if (vista.tag == clave && vista.drawable == null) vista.setImageBitmap(chica) }
                 }
             } catch (e: Exception) {
-                // se queda la versión pequeña
+                // sin imagen grande no se muestra nada nuevo
             }
         }
     }
