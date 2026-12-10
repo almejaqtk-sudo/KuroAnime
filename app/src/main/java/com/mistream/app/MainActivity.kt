@@ -110,6 +110,7 @@ class MainActivity : Activity() {
     private var cargandoMas = false
     private var tokenMas = 0
     private var alFinal = false
+    private var sinMasInicio = false
     private var paginaCatalogo = 0
     private var todos: List<Item> = emptyList()
     private var nombresModulos: List<String> = emptyList()
@@ -337,14 +338,13 @@ class MainActivity : Activity() {
         grilla.setPadding(0, 0, 0, dp(16))
 
         botonMas = TextView(this)
-        botonMas.text = "Cargar más"
-        botonMas.setTextColor(Color.WHITE)
-        botonMas.textSize = 16f
+        // Ya no es un botón: solo avisa "Cargando más…" mientras la lista se amplía sola al llegar al final
+        botonMas.text = "Cargando más…"
+        botonMas.setTextColor(Ui.GRIS)
+        botonMas.textSize = 14f
         botonMas.setTypeface(null, Typeface.BOLD)
         botonMas.gravity = Gravity.CENTER
-        botonMas.background = Ui.fondo(this, Ui.PILDORA, 14, Ui.BORDE)
         botonMas.visibility = View.GONE
-        botonMas.setOnClickListener { cargarMas() }
 
         val marcoGrilla = FrameLayout(this)
         marcoGrilla.addView(
@@ -383,6 +383,7 @@ class MainActivity : Activity() {
         }
 
         construirVistaInicio()
+        vistaInicio.setOnScrollChangeListener { _, _, _, _, _ -> revisarFinInicio() }
         val cuerpo = FrameLayout(this)
         cuerpo.addView(
             contenido,
@@ -757,7 +758,8 @@ class MainActivity : Activity() {
         textoLogo.visibility = if (tituloPestana.isNotEmpty()) View.VISIBLE else View.GONE
         // En Catálogo no hay título ni logo: solo queda la lupa
         logoAnikai.visibility = if (tituloPestana.isEmpty() && pestana != P_CATALOGO) View.VISIBLE else View.GONE
-        lupa.visibility = if (pestana == P_CATALOGO) View.VISIBLE else View.GONE
+        // La lupa ya no se muestra en Catálogo
+        lupa.visibility = View.GONE
         accionesFavoritos.visibility = View.GONE
         val scrollTabs = contenidoTabsCarpetas()
         scrollTabs.visibility = if (pestana == 2 && Favoritos.nombresCarpetas(prefs).isNotEmpty()) View.VISIBLE else View.GONE
@@ -1427,7 +1429,8 @@ class MainActivity : Activity() {
         paginaMas = 1
         paginaCatalogo = 0
         cargandoMas = false
-        if (::botonMas.isInitialized) botonMas.text = "Cargar más"
+        sinMasInicio = false
+        if (::botonMas.isInitialized) botonMas.visibility = View.GONE
     }
 
     private fun moduloMas(): Modulo? = modulosCargados.firstOrNull {
@@ -1437,15 +1440,28 @@ class MainActivity : Activity() {
     // Se ve solo en Inicio, sin filtros, cuando llegas al final de la lista
     private fun mostrarBotonMas() {
         if (!::botonMas.isInitialized) return
-        val ok = pestana == P_INICIO && visibles.isNotEmpty() && moduloMas() != null
+        val ok = pestana == P_INICIO && visibles.isNotEmpty() && moduloMas() != null && cargandoMas
         botonMas.visibility = if (ok) View.VISIBLE else View.GONE
+    }
+
+    // Carga automática: cuando falta poco para llegar al final de la lista del Inicio se trae el siguiente lote
+    private fun revisarFinInicio() {
+        if (!::vistaInicio.isInitialized) return
+        if (pestana != P_INICIO || cargandoMas || sinMasInicio) return
+        if (visibles.isEmpty() || moduloMas() == null) return
+        val altoVista = vistaInicio.height
+        val hijo = vistaInicio.getChildAt(0) ?: return
+        if (altoVista <= 0) return
+        val restante = hijo.bottom - (vistaInicio.scrollY + altoVista)
+        if (restante < altoVista * 1.5f) cargarMas()
     }
 
     private fun cargarMas() {
         if (cargandoMas) return
         val m = moduloMas() ?: return
         cargandoMas = true
-        botonMas.text = "Cargando..."
+        botonMas.text = "Cargando más…"
+        mostrarBotonMas()
         val token = tokenMas
         val desde = paginaMas
         val conocidos = (todos + itemsMas).map { it.id + "|" + it.titulo }.toSet()
@@ -1484,13 +1500,14 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (token != tokenMas) return@runOnUiThread
                 cargandoMas = false
-                botonMas.text = "Cargar más"
                 paginaMas = usada
                 paginaCatalogo = cat
                 if (nuevos.isNotEmpty()) {
                     itemsMas = itemsMas + nuevos
                     Repositorio.agregarARegistro(nuevos)
                 } else {
+                    // Se detiene la carga automática (se reanuda al refrescar o cambiar de módulo)
+                    sinMasInicio = true
                     Toast.makeText(
                         this,
                         if (mensaje != null) "No se pudo cargar más: $mensaje" else "No hay más títulos",
@@ -1948,7 +1965,7 @@ class MainActivity : Activity() {
         handler.postDelayed(rotarBanner, 4000)
     }
 
-    // Últimos episodios en vertical: filas de 3 tarjetas, y "Cargar más" al final
+    // Últimos episodios en vertical: filas de 3 tarjetas; al llegar al final se cargan más solas
     private fun construirListaUltimos() {
         val yAnterior = vistaInicio.scrollY
         listaUltimos.removeAllViews()
@@ -2006,11 +2023,12 @@ class MainActivity : Activity() {
             lpFila.bottomMargin = dp(14)
             listaUltimos.addView(fila, lpFila)
         }
-        // Al final de la lista: "Cargar más" (trae los días anteriores)
+        // Al final de la lista: aviso "Cargando más…" (los días anteriores se traen solos)
         val lpMas = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
         lpMas.topMargin = dp(4)
         listaUltimos.addView(botonMas, lpMas)
         vistaInicio.post { vistaInicio.scrollTo(0, yAnterior) }
+        vistaInicio.post { revisarFinInicio() }
     }
 
     private inner class AdaptadorGrilla(private val items: List<Item>) : BaseAdapter() {
