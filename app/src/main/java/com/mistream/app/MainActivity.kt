@@ -1873,7 +1873,15 @@ class MainActivity : Activity() {
 
     // Se llama cada vez que cambia la lista del inicio
     private fun construirInicio() {
-        val candidatos = visibles.filter { it.portada.isNotBlank() }.distinctBy { it.titulo }.take(6)
+        // Banner: 6 animes al azar de los que hay en el inicio. Se eligen una vez y se conservan mientras sigan
+        // en la lista (así no cambian al cargar más); al cambiar de módulo o abrir la app salen otros.
+        val pool = visibles.filter { it.portada.isNotBlank() }.distinctBy { it.titulo }
+        val actuales = bannerItems.map { it.id + "|" + it.titulo }
+        val conservados = actuales.mapNotNull { k -> pool.firstOrNull { (it.id + "|" + it.titulo) == k } }
+        val clavesConservadas = conservados.map { it.id + "|" + it.titulo }.toSet()
+        val nuevosAlAzar = pool.filter { (it.id + "|" + it.titulo) !in clavesConservadas }
+            .shuffled().take((6 - conservados.size).coerceAtLeast(0))
+        val candidatos = (conservados + nuevosAlAzar).take(6)
         val claves = candidatos.map { it.id + "|" + it.titulo }
         if (claves != bannerClaves) {
             bannerClaves = claves
