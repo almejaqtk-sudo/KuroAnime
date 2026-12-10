@@ -17,7 +17,7 @@ import org.json.JSONObject
 
 object ImageLoader {
 
-    private const val ANCHO_MAX = 400
+    private const val ANCHO_MAX = 540
 
     // Caché en memoria: 1/8 de la memoria disponible
     private val cache = object : LruCache<String, Bitmap>(
