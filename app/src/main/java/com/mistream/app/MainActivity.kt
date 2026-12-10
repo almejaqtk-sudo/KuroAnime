@@ -56,11 +56,10 @@ class MainActivity : Activity() {
     private companion object {
         const val P_INICIO = 0
         const val P_CATALOGO = 4
-        const val P_CALENDARIO = 5
     }
 
     // Orden en que se ven las pestañas en la barra inferior (números de pestaña)
-    private val ordenBarra = intArrayOf(P_INICIO, P_CATALOGO, P_CALENDARIO, 1, 2, 3)
+    private val ordenBarra = intArrayOf(P_INICIO, 1, P_CATALOGO, 2, 3)
 
     private lateinit var contenido: LinearLayout
     private lateinit var vistaInicio: ScrollView
@@ -69,8 +68,6 @@ class MainActivity : Activity() {
     private lateinit var textoFiltrar: TextView
     private lateinit var flechaFiltrar: TextView
     private lateinit var lupa: TextView
-    private lateinit var scrollDias: HorizontalScrollView
-    private lateinit var dias: LinearLayout
     private var altoEstado = 0
     private var colorEstadoOriginal = 0
     private var inmersivo = false
@@ -87,8 +84,7 @@ class MainActivity : Activity() {
     private lateinit var bannerSub: TextView
     private lateinit var bannerPuntos: LinearLayout
     private lateinit var tituloUltimos: TextView
-    private lateinit var scrollFila: HorizontalScrollView
-    private lateinit var filaUltimos: LinearLayout
+    private lateinit var listaUltimos: LinearLayout
     private lateinit var mensajeInicio: TextView
     private var bannerItems: List<Item> = emptyList()
     private var bannerClaves: List<String> = listOf("#inicial")
@@ -102,13 +98,6 @@ class MainActivity : Activity() {
             handler.postDelayed(this, 4000)
         }
     }
-
-    // Calendario
-    private var horario: List<Pair<String, List<Item>>> = emptyList()
-    private var horarioModulo: String? = null
-    private var cargandoHorario = false
-    private var errorHorario: String? = null
-    private var diaSel: String? = null
 
     private var pestana = 0
     private var carpetaFavoritos: String? = null
@@ -316,20 +305,6 @@ class MainActivity : Activity() {
         contenido.addView(barraFiltrar, lpBarraFiltrar)
         contenido.addView(scrollFiltros, lpFiltros)
 
-        // Días de la semana (Calendario)
-        dias = LinearLayout(this)
-        dias.orientation = LinearLayout.HORIZONTAL
-        scrollDias = HorizontalScrollView(this)
-        scrollDias.isHorizontalScrollBarEnabled = false
-        scrollDias.addView(dias)
-        scrollDias.visibility = View.GONE
-        val lpDias = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        lpDias.topMargin = dp(12)
-        contenido.addView(scrollDias, lpDias)
-
         // Título de sección
         titulo = TextView(this)
         titulo.setTextColor(Color.WHITE)
@@ -393,13 +368,13 @@ class MainActivity : Activity() {
         barra.setBackgroundColor(Ui.BARRA)
         barra.setPadding(0, dp(8), 0, dp(10))
         val nombres = listOf(
-            "⌂\nInicio", "▦\nCatálogo", "📅\nCalendario", "🔍\nBuscar", "★\nFavoritos", "⚙\nMódulos"
+            "⌂\nInicio", "🔍\nBuscar", "▦\nCatálogo", "★\nFavoritos", "⚙\nMódulos"
         )
         for ((i, n) in nombres.withIndex()) {
             val t = TextView(this)
             t.text = n
             t.gravity = Gravity.CENTER
-            t.textSize = 10.5f
+            t.textSize = 11.5f
             t.setTypeface(null, Typeface.BOLD)
             t.setOnClickListener { seleccionar(ordenBarra[i]) }
             pestanas.add(t)
@@ -591,7 +566,6 @@ class MainActivity : Activity() {
         if (i == 2 && carpetaFavoritos == null) carpetaFavoritos = Favoritos.nombresCarpetas(prefs).firstOrNull()
         actualizar()
         if (i == P_CATALOGO) asegurarCatalogo()
-        if (i == P_CALENDARIO) cargarCalendario()
     }
 
     // Catálogo: si aún no se ha cargado nada, se pide la primera página del módulo elegido
@@ -644,8 +618,6 @@ class MainActivity : Activity() {
         cargandoModulos = false
         reiniciarMas()
         reiniciarCatalogo()
-        horario = emptyList()
-        horarioModulo = null
         todos = r.modulos.flatMap { it.items }
         nombresModulos = r.modulos.map { it.nombre }.distinct()
         // Siempre hay un módulo elegido: el que ya tenías en esta sesión o, si no hay, AnimeAV1 (o el primero de la lista)
@@ -661,7 +633,6 @@ class MainActivity : Activity() {
         actualizar()
         if (pendienteGenero == null) {
             if (pestana == P_CATALOGO) cargarFiltro(true)
-            if (pestana == P_CALENDARIO) cargarCalendario()
         }
         aplicarGeneroPendiente()
     }
@@ -709,16 +680,6 @@ class MainActivity : Activity() {
                     // Módulo sin catálogo propio: se usan los títulos ya cargados
                     visibles = todos.filter { pasaFiltrosLocales(it) }
                     titulo.text = if (visibles.isEmpty()) "Sin contenido" else ""
-                }
-            }
-            P_CALENDARIO -> {
-                visibles = horario.firstOrNull { it.first == diaSel }?.second ?: emptyList()
-                titulo.text = when {
-                    cargandoHorario -> "Cargando calendario..."
-                    errorHorario != null -> "No se pudo cargar el calendario: $errorHorario"
-                    horarioModulo != null -> "Horario · $horarioModulo"
-                    modulosCargados.isEmpty() -> "Cargando módulos..."
-                    else -> "Ningún módulo activo tiene calendario. Prueba con AnimeAV1."
                 }
             }
             1 -> {
@@ -792,29 +753,27 @@ class MainActivity : Activity() {
         val tituloPestana = when (pestana) {
             2 -> "Favoritos"
             P_CATALOGO -> "Catálogo"
-            P_CALENDARIO -> "Calendario"
             else -> ""
         }
         textoLogo.text = tituloPestana
         textoLogo.visibility = if (tituloPestana.isNotEmpty()) View.VISIBLE else View.GONE
         logoAnikai.visibility = if (tituloPestana.isEmpty()) View.VISIBLE else View.GONE
-        lupa.visibility = if (pestana == P_CATALOGO || pestana == P_CALENDARIO) View.VISIBLE else View.GONE
+        lupa.visibility = if (pestana == P_CATALOGO) View.VISIBLE else View.GONE
         accionesFavoritos.visibility = View.GONE
         val scrollTabs = contenidoTabsCarpetas()
         scrollTabs.visibility = if (pestana == 2 && Favoritos.nombresCarpetas(prefs).isNotEmpty()) View.VISIBLE else View.GONE
         if (pestana == 2) construirTabsCarpetas()
         actualizarBarraFiltrar()
-        scrollDias.visibility = if (pestana == P_CALENDARIO && horario.isNotEmpty()) View.VISIBLE else View.GONE
         buscador.visibility = if (pestana == 1) View.VISIBLE else View.GONE
         titulo.visibility =
             if (pestana == P_CATALOGO && visibles.isNotEmpty()) View.GONE else View.VISIBLE
 
         if (!enInicio) {
-            if (pestana == P_CATALOGO || pestana == P_CALENDARIO) {
+            if (pestana == P_CATALOGO) {
                 grilla.numColumns = 2
                 grilla.horizontalSpacing = dp(14)
                 grilla.verticalSpacing = dp(16)
-                grilla.adapter = AdaptadorTarjetas(visibles, pestana == P_CATALOGO)
+                grilla.adapter = AdaptadorTarjetas(visibles)
             } else {
                 grilla.numColumns = 3
                 grilla.horizontalSpacing = dp(10)
@@ -868,13 +827,10 @@ class MainActivity : Activity() {
             generosSel.clear(); tiposSel.clear(); estadosSel.clear()
             reiniciarCatalogo()
             generoDirecto = null
-            horario = emptyList()
-            horarioModulo = null
             reiniciarMas()
             reconstruirFiltros()
             when {
                 pestana == P_CATALOGO -> cargarFiltro(true)
-                pestana == P_CALENDARIO -> { actualizar(); cargarCalendario() }
                 consulta.isNotEmpty() -> iniciarBusqueda()
                 else -> actualizar()
             }
@@ -1616,13 +1572,6 @@ class MainActivity : Activity() {
         val arriba = LinearLayout(this)
         arriba.orientation = LinearLayout.HORIZONTAL
         arriba.gravity = Gravity.CENTER_VERTICAL
-        val lupaInicio = TextView(this)
-        lupaInicio.text = "🔍"
-        lupaInicio.textSize = 22f
-        lupaInicio.gravity = Gravity.CENTER
-        lupaInicio.setPadding(dp(10), dp(4), dp(10), dp(4))
-        lupaInicio.setOnClickListener { seleccionar(1) }
-        arriba.addView(lupaInicio)
         pModuloInicio = Ui.pildora(this, "Módulos ▾", 14f)
         pModuloInicio.background = Ui.fondo(this, Color.argb(150, 0, 0, 0), 22, Color.argb(90, 255, 255, 255))
         arriba.addView(pModuloInicio)
@@ -1686,14 +1635,11 @@ class MainActivity : Activity() {
         mensajeInicio.visibility = View.GONE
         col.addView(mensajeInicio)
 
-        filaUltimos = LinearLayout(this)
-        filaUltimos.orientation = LinearLayout.HORIZONTAL
-        filaUltimos.setPadding(dp(16), 0, dp(4), 0)
-        scrollFila = HorizontalScrollView(this)
-        scrollFila.isHorizontalScrollBarEnabled = false
-        scrollFila.addView(filaUltimos)
+        listaUltimos = LinearLayout(this)
+        listaUltimos.orientation = LinearLayout.VERTICAL
+        listaUltimos.setPadding(dp(16), 0, dp(16), 0)
         col.addView(
-            scrollFila,
+            listaUltimos,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         )
         val espacio = View(this)
@@ -1728,7 +1674,7 @@ class MainActivity : Activity() {
             else -> "Sin resultados en este módulo"
         }
         tituloUltimos.visibility = if (vacio) View.GONE else View.VISIBLE
-        construirFilaUltimos()
+        construirListaUltimos()
     }
 
     // Muestra el primer anime del carrusel sin animación
@@ -1799,119 +1745,69 @@ class MainActivity : Activity() {
         handler.postDelayed(rotarBanner, 4000)
     }
 
-    private fun construirFilaUltimos() {
-        val xAnterior = scrollFila.scrollX
-        filaUltimos.removeAllViews()
-        val ancho = (resources.displayMetrics.widthPixels * 0.38f).toInt()
+    // Últimos episodios en vertical: filas de 3 tarjetas, y "Cargar más" al final
+    private fun construirListaUltimos() {
+        val yAnterior = vistaInicio.scrollY
+        listaUltimos.removeAllViews()
+        val columnas = 3
+        val hueco = dp(10)
+        val ancho = (resources.displayMetrics.widthPixels - dp(16) * 2 - hueco * (columnas - 1)) / columnas
         val alto = ancho * 3 / 2
-        for (item in visibles) {
-            val tarjeta = LinearLayout(this)
-            tarjeta.orientation = LinearLayout.VERTICAL
-
-            val img = ImageView(this)
-            img.scaleType = ImageView.ScaleType.CENTER_CROP
-            img.background = Ui.fondo(this, Ui.PILDORA, 14)
-            Ui.redondear(img, dp(14).toFloat())
-            tarjeta.addView(img, LinearLayout.LayoutParams(ancho, alto))
-            ImageLoader.cargar(item.portada, img)
-
-            val txt = TextView(this)
-            txt.text = item.titulo
-            txt.setTextColor(Color.WHITE)
-            txt.textSize = 15f
-            txt.setTypeface(null, Typeface.BOLD)
-            txt.maxLines = 1
-            txt.ellipsize = TextUtils.TruncateAt.END
-            txt.setPadding(dp(2), dp(8), 0, 0)
-            tarjeta.addView(txt)
-
-            val etiqueta = if (item.ultimo.isNotEmpty()) item.ultimo else (item.episodios.lastOrNull()?.titulo ?: "")
-            if (etiqueta.isNotEmpty()) {
-                val ep = TextView(this)
-                ep.text = etiqueta
-                ep.setTextColor(Ui.GRIS)
-                ep.textSize = 13f
-                ep.maxLines = 1
-                ep.setPadding(dp(2), dp(2), 0, 0)
-                tarjeta.addView(ep)
-            }
-            tarjeta.setOnClickListener { abrirDetalle(item) }
-            val lp = LinearLayout.LayoutParams(ancho, LinearLayout.LayoutParams.WRAP_CONTENT)
-            lp.rightMargin = dp(12)
-            filaUltimos.addView(tarjeta, lp)
-        }
-        // Al final de la fila: "Cargar más" (trae los días anteriores)
-        filaUltimos.addView(botonMas, LinearLayout.LayoutParams(ancho, alto))
-        scrollFila.post { scrollFila.scrollTo(xAnterior, 0) }
-    }
-
-    // ---------- Calendario ----------
-
-    private fun nombreDiaHoy(): String {
-        val n = listOf("Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
-        return n[java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK) - 1]
-    }
-
-    // El módulo elegido si tiene calendario (schedule()); si no, el primero que lo tenga
-    private fun moduloCalendario(): Modulo? {
-        fun tiene(m: Modulo) = m.fuente.isNotEmpty() && MotorHub.esFormatoHub(m.fuente) &&
-            Regex("""\bschedule\s*\(""").containsMatchIn(m.fuente)
-        return modulosCargados.firstOrNull { it.nombre == moduloSel && tiene(it) }
-            ?: modulosCargados.firstOrNull { tiene(it) }
-    }
-
-    private fun cargarCalendario() {
-        if (cargandoHorario) return
-        val m = moduloCalendario()
-        if (m == null) {
-            horario = emptyList()
-            horarioModulo = null
-            errorHorario = null
-            actualizar()
-            return
-        }
-        if (horarioModulo == m.nombre && horario.isNotEmpty()) return
-        cargandoHorario = true
-        errorHorario = null
-        actualizar()
-        Thread {
-            var res: List<Pair<String, List<Item>>> = emptyList()
-            var error: String? = null
-            try {
-                res = MotorHub.horario(m.fuente)
-            } catch (e: Exception) {
-                error = e.message ?: "error"
-            }
-            val fallo = error
-            runOnUiThread {
-                cargandoHorario = false
-                horario = res
-                horarioModulo = if (res.isNotEmpty()) m.nombre else null
-                errorHorario = if (res.isEmpty()) (fallo ?: "sin datos") else null
-                if (res.isNotEmpty()) {
-                    Repositorio.agregarARegistro(res.flatMap { it.second })
-                    val hoy = nombreDiaHoy()
-                    diaSel = if (res.any { it.first == hoy }) hoy else res.first().first
+        for (inicio in visibles.indices step columnas) {
+            val fila = LinearLayout(this)
+            fila.orientation = LinearLayout.HORIZONTAL
+            for (c in 0 until columnas) {
+                val item = visibles.getOrNull(inicio + c)
+                val lp = LinearLayout.LayoutParams(ancho, LinearLayout.LayoutParams.WRAP_CONTENT)
+                if (c < columnas - 1) lp.rightMargin = hueco
+                if (item == null) {
+                    fila.addView(View(this), lp)
+                    continue
                 }
-                reconstruirDias()
-                actualizar()
-            }
-        }.start()
-    }
+                val tarjeta = LinearLayout(this)
+                tarjeta.orientation = LinearLayout.VERTICAL
 
-    private fun reconstruirDias() {
-        dias.removeAllViews()
-        for (entrada in horario) {
-            val dia = entrada.first
-            val p = Ui.pildora(this, dia, 14f)
-            if (dia == diaSel) p.background = Ui.fondo(this, Ui.ROSA, 22)
-            p.setOnClickListener {
-                diaSel = dia
-                reconstruirDias()
-                actualizar()
+                val img = ImageView(this)
+                img.scaleType = ImageView.ScaleType.CENTER_CROP
+                img.background = Ui.fondo(this, Ui.PILDORA, 14)
+                Ui.redondear(img, dp(14).toFloat())
+                tarjeta.addView(img, LinearLayout.LayoutParams(ancho, alto))
+                ImageLoader.cargar(item.portada, img)
+
+                val txt = TextView(this)
+                txt.text = item.titulo
+                txt.setTextColor(Color.WHITE)
+                txt.textSize = 14f
+                txt.setTypeface(null, Typeface.BOLD)
+                txt.setLines(2)
+                txt.ellipsize = TextUtils.TruncateAt.END
+                txt.setPadding(dp(2), dp(8), 0, 0)
+                tarjeta.addView(txt)
+
+                val etiqueta = if (item.ultimo.isNotEmpty()) item.ultimo else (item.episodios.lastOrNull()?.titulo ?: "")
+                if (etiqueta.isNotEmpty()) {
+                    val ep = TextView(this)
+                    ep.text = etiqueta
+                    ep.setTextColor(Ui.GRIS)
+                    ep.textSize = 13f
+                    ep.maxLines = 1
+                    ep.setPadding(dp(2), dp(2), 0, 0)
+                    tarjeta.addView(ep)
+                }
+                tarjeta.setOnClickListener { abrirDetalle(item) }
+                fila.addView(tarjeta, lp)
             }
-            dias.addView(p, lpPildora())
+            val lpFila = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lpFila.bottomMargin = dp(14)
+            listaUltimos.addView(fila, lpFila)
         }
+        // Al final de la lista: "Cargar más" (trae los días anteriores)
+        val lpMas = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
+        lpMas.topMargin = dp(4)
+        listaUltimos.addView(botonMas, lpMas)
+        vistaInicio.post { vistaInicio.scrollTo(0, yAnterior) }
     }
 
     private inner class AdaptadorGrilla(private val items: List<Item>) : BaseAdapter() {
@@ -1965,11 +1861,8 @@ class MainActivity : Activity() {
         }
     }
 
-    // Tarjetas grandes en 2 columnas (Catálogo y Calendario). En el catálogo llevan insignias de tipo y estado.
-    private inner class AdaptadorTarjetas(
-        private val items: List<Item>,
-        private val insignias: Boolean
-    ) : BaseAdapter() {
+    // Tarjetas grandes en 2 columnas (Catálogo), con insignias de tipo y estado.
+    private inner class AdaptadorTarjetas(private val items: List<Item>) : BaseAdapter() {
 
         private val alto = ((resources.displayMetrics.widthPixels - dp(14) * 2 - dp(14)) / 2) * 7 / 5
 
@@ -1992,7 +1885,7 @@ class MainActivity : Activity() {
             )
             ImageLoader.cargar(item.portada, img)
 
-            if (insignias) {
+            run {
                 val etiquetas = listOf(item.tipo, item.estado).filter { it.isNotBlank() }
                 if (etiquetas.isNotEmpty()) {
                     val caja = LinearLayout(this@MainActivity)
