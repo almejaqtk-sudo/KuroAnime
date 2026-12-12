@@ -3,7 +3,18 @@ package com.mistream.app
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.util.Rational
+import androidx.annotation.RequiresApi
+import androidx.media3.common.VideoSize
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.Context
@@ -115,6 +126,7 @@ class PlayerActivity : Activity() {
 
     // Controles de arriba: volver (círculo) y botones oscuros a la derecha
     private lateinit var bAtras: TextView
+    private lateinit var bPip: TextView
     private lateinit var barra: LinearLayout
     private lateinit var bAnterior: TextView
     private lateinit var bSiguiente: TextView
@@ -278,6 +290,31 @@ class PlayerActivity : Activity() {
         lpAtras.setMargins(dp(16), dp(12), 0, 0)
         raiz.addView(bAtras, lpAtras)
 
+        // Picture-in-Picture: círculo junto al de volver (solo si el teléfono lo soporta)
+        bPip = TextView(this)
+        bPip.text = "PiP"
+        bPip.setTextColor(Color.parseColor("#C7D2FE"))
+        bPip.textSize = 13f
+        bPip.setTypeface(null, Typeface.BOLD)
+        bPip.gravity = Gravity.CENTER
+        val circPip = GradientDrawable()
+        circPip.shape = GradientDrawable.OVAL
+        circPip.setColor(Color.parseColor("#B3181B2A"))
+        bPip.background = circPip
+        bPip.setOnClickListener {
+            if (!entrarPip()) {
+                Toast.makeText(
+                    this,
+                    "No se pudo abrir Picture-in-Picture. Revisa que esté permitido para la app en Ajustes.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        val lpPip = FrameLayout.LayoutParams(dp(46), dp(46))
+        lpPip.gravity = Gravity.TOP or Gravity.START
+        lpPip.setMargins(dp(16 + 46 + 10), dp(12), 0, 0)
+        raiz.addView(bPip, lpPip)
+
         // Botones oscuros arriba a la derecha
         barra = LinearLayout(this)
         barra.orientation = LinearLayout.HORIZONTAL
@@ -395,7 +432,16 @@ class PlayerActivity : Activity() {
                 }
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                actualizarPip()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                actualizarPip()
+            }
+
             override fun onPlaybackStateChanged(estado: Int) {
+                actualizarPip()
                 if (estado == Player.STATE_READY && nativoDesdeWeb) revisarAnuncio()
                 if (estado == Player.STATE_ENDED) {
                     Progreso.marcarVisto(prefs, itemTitulo, episodios[indiceEp].titulo)
@@ -497,11 +543,13 @@ class PlayerActivity : Activity() {
 
     private fun actualizarBarra() {
         if (!::barra.isInitialized) return
-        val mostrar = if (modoWeb) barraWebVisible else controlesVisibles
+        // En la ventana flotante (PiP) no se dibuja ningún botón
+        val mostrar = !isInPictureInPictureMode && (if (modoWeb) barraWebVisible else controlesVisibles)
         val v = if (mostrar) View.VISIBLE else View.GONE
         barra.visibility = v
         bOmitir.visibility = v
         bAtras.visibility = v
+        bPip.visibility = if (mostrar && soportaPip()) View.VISIBLE else View.GONE
         // Los ±10 s solo en el reproductor web: el nativo (ExoPlayer) ya trae los suyos
         val vSalto = if (mostrar && modoWeb && listaServidores.isNotEmpty()) View.VISIBLE else View.GONE
         bRetro.visibility = vSalto
@@ -1347,6 +1395,7 @@ class PlayerActivity : Activity() {
         webEnIframe = false
         reproduciendo = true
         modoWeb = true
+        actualizarPip()
         vistaExo.visibility = View.GONE
         asegurarWeb().visibility = View.VISIBLE
         cargarWeb()
@@ -1551,6 +1600,7 @@ class PlayerActivity : Activity() {
 
     private fun ocultarWeb() {
         modoWeb = false
+        actualizarPip()
         barraWebVisible = false
         web?.let {
             it.loadUrl("about:blank")
@@ -1696,9 +1746,150 @@ class PlayerActivity : Activity() {
         exo.playWhenReady = true
     }
 
+    // ---------- Picture-in-Picture ----------
+
+    private val accionPipId = "com.mistream.app.PIP_ACCION"
+    private var receptorPipActivo = false
+
+    // Botones de la ventana flotante: retroceder 10 s / pausa-play / adelantar 10 s
+    private val receptorPip = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != accionPipId) return
+            val exo = player ?: return
+            when (intent.getIntExtra("cod", 0)) {
+                1 -> exo.seekTo((exo.currentPosition - 10000).coerceAtLeast(0))
+                2 -> if (exo.playWhenReady) exo.pause() else exo.play()
+                3 -> {
+                    val dur = exo.duration
+                    var destino = exo.currentPosition + 10000
+                    if (dur > 0 && destino > dur - 1000) destino = dur - 1000
+                    exo.seekTo(destino.coerceAtLeast(0))
+                }
+            }
+            actualizarPip()
+        }
+    }
+
+    private fun soportaPip(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    // ¿Hay algo reproduciéndose que valga la pena dejar flotando al salir de la app?
+    private fun puedeAutoPip(): Boolean {
+        if (isFinishing) return false
+        if (modoWeb) return reproduciendo
+        val exo = player ?: return false
+        return exo.mediaItemCount > 0 && exo.playWhenReady &&
+            exo.playbackState != Player.STATE_ENDED && exo.playbackState != Player.STATE_IDLE
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun accionPip(icono: Int, titulo: String, cod: Int): RemoteAction {
+        val intent = Intent(accionPipId).setPackage(packageName).putExtra("cod", cod)
+        val pi = PendingIntent.getBroadcast(
+            this, cod, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return RemoteAction(Icon.createWithResource(this, icono), titulo, titulo, pi)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun construirParamsPip(): PictureInPictureParams {
+        val b = PictureInPictureParams.Builder()
+        var ancho = 16f
+        var alto = 9f
+        val vs = player?.videoSize
+        if (!modoWeb && vs != null && vs.width > 0 && vs.height > 0) {
+            ancho = vs.width * vs.pixelWidthHeightRatio
+            alto = vs.height.toFloat()
+        }
+        // Android solo acepta proporciones entre 1:2.39 y 2.39:1
+        val r = (ancho / alto).coerceIn(0.42f, 2.39f)
+        b.setAspectRatio(Rational((r * 1000).toInt(), 1000))
+        if (!modoWeb && player != null) {
+            val sonando = player?.playWhenReady == true && player?.playbackState != Player.STATE_ENDED
+            b.setActions(
+                listOf(
+                    accionPip(android.R.drawable.ic_media_rew, "Retroceder 10 s", 1),
+                    if (sonando) accionPip(android.R.drawable.ic_media_pause, "Pausa", 2)
+                    else accionPip(android.R.drawable.ic_media_play, "Reproducir", 2),
+                    accionPip(android.R.drawable.ic_media_ff, "Adelantar 10 s", 3)
+                )
+            )
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Android 12+: entra solo al gestionar "salir a inicio" mientras se reproduce
+            b.setAutoEnterEnabled(puedeAutoPip())
+            b.setSeamlessResizeEnabled(!modoWeb)
+        }
+        return b.build()
+    }
+
+    // Mantiene al día la proporción, los botones y la entrada automática
+    @SuppressLint("NewApi")
+    private fun actualizarPip() {
+        if (!soportaPip() || isFinishing) return
+        try {
+            setPictureInPictureParams(construirParamsPip())
+        } catch (e: Exception) {
+            // si el sistema no lo permite ahora, se reintenta en el siguiente cambio
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private fun entrarPip(): Boolean {
+        if (!soportaPip() || isInPictureInPictureMode) return false
+        ocultarPanel()
+        return try {
+            enterPictureInPictureMode(construirParamsPip())
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // Android 8 a 11: se pide al salir de la app (en 12+ ya entra solo)
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S && puedeAutoPip()) {
+            entrarPip()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(enPip: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(enPip, newConfig)
+        if (enPip) {
+            vistaExo.useController = false
+            vistaExo.hideController()
+            registrarReceptorPip()
+            if (modoWeb) web?.onResume()
+        } else {
+            vistaExo.useController = true
+            quitarReceptorPip()
+            pantallaInmersiva()
+        }
+        actualizarBarra()
+    }
+
+    private fun registrarReceptorPip() {
+        if (receptorPipActivo) return
+        val filtro = IntentFilter(accionPipId)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(receptorPip, filtro, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receptorPip, filtro)
+        }
+        receptorPipActivo = true
+    }
+
+    private fun quitarReceptorPip() {
+        if (!receptorPipActivo) return
+        try { unregisterReceiver(receptorPip) } catch (e: Exception) { /* ya estaba quitado */ }
+        receptorPipActivo = false
+    }
+
     override fun onPause() {
         super.onPause()
-        web?.onPause()
+        // En la ventana flotante la página web debe seguir reproduciendo
+        if (!isInPictureInPictureMode) web?.onPause()
     }
 
     override fun onResume() {
@@ -1710,10 +1901,13 @@ class PlayerActivity : Activity() {
         super.onStop()
         guardarPosicion()
         player?.pause()
+        // Si la ventana flotante se cierra con la X (o se apaga la pantalla), se cierra el reproductor
+        if (isInPictureInPictureMode) finish()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        quitarReceptorPip()
         validador.shutdownNow()
         player?.release()
         player = null
