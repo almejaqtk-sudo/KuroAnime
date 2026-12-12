@@ -373,6 +373,7 @@ class PlayerActivity : Activity() {
         setContentView(raiz)
         cargarFiltros()
         crearIndicador()
+        crearPanelSiguiente()
         crearPanelAjustes()
         configurarGestos()
         enlazarTuerca()
@@ -451,6 +452,7 @@ class PlayerActivity : Activity() {
         })
 
         cargarEpisodio(indiceEp)
+        panelSiguiente.postDelayed(vigilanteSiguiente, 500)
     }
 
     // Botón oscuro redondeado con texto claro
@@ -1069,6 +1071,8 @@ class PlayerActivity : Activity() {
 
     private fun cargarEpisodio(i: Int) {
         if (i !in episodios.indices) return
+        ocultarSiguiente()
+        siguienteCancelado = false
         nativoDesdeWeb = false
         autoBloqueado = false
         anunciosOmitidos = 0
@@ -1746,6 +1750,105 @@ class PlayerActivity : Activity() {
         exo.playWhenReady = true
     }
 
+    // ---------- Siguiente episodio automático (como Netflix) ----------
+    // Cuando faltan los últimos segundos (donde suele estar el ending) sale una cuenta atrás de 5 s
+    // y se pasa solo al siguiente episodio. "Cancelar" la quita hasta el próximo episodio.
+
+    private lateinit var panelSiguiente: LinearLayout
+    private lateinit var txtSiguiente: TextView
+    private var ticksSiguiente = -1          // medios segundos que faltan; -1 = sin cuenta
+    private var siguienteCancelado = false
+    private val vigilanteSiguiente = object : Runnable {
+        override fun run() {
+            revisarSiguiente()
+            panelSiguiente.postDelayed(this, 500)
+        }
+    }
+
+    // Segundos antes del final en los que empieza la cuenta (por defecto 90 ≈ duración de un ending)
+    private fun segundosFinal(): Int = prefs.getInt("outro_seg", 90)
+
+    private fun crearPanelSiguiente() {
+        panelSiguiente = LinearLayout(this)
+        panelSiguiente.orientation = LinearLayout.HORIZONTAL
+        panelSiguiente.gravity = Gravity.CENTER_VERTICAL
+        panelSiguiente.setPadding(dp(18), dp(8), dp(8), dp(8))
+        panelSiguiente.background = Ui.fondo(this, Color.parseColor("#E6181B2A"), 28)
+        panelSiguiente.visibility = View.GONE
+
+        txtSiguiente = TextView(this)
+        txtSiguiente.setTextColor(Color.WHITE)
+        txtSiguiente.textSize = 15f
+        txtSiguiente.setTypeface(null, Typeface.BOLD)
+        panelSiguiente.addView(txtSiguiente)
+
+        val bCancelar = pill("Cancelar") {
+            siguienteCancelado = true
+            ocultarSiguiente()
+        }
+        val bVer = pill("Ver ahora") { pasarSiguienteAhora() }
+        for (b in listOf(bCancelar, bVer)) {
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            lp.leftMargin = dp(10)
+            panelSiguiente.addView(b, lp)
+        }
+
+        val lpPanel = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        )
+        lpPanel.gravity = Gravity.BOTTOM or Gravity.END
+        lpPanel.setMargins(0, 0, dp(24), dp(84))
+        raiz.addView(panelSiguiente, lpPanel)
+    }
+
+    private fun ocultarSiguiente() {
+        ticksSiguiente = -1
+        if (::panelSiguiente.isInitialized) panelSiguiente.visibility = View.GONE
+    }
+
+    private fun pasarSiguienteAhora() {
+        ocultarSiguiente()
+        if (!haySiguiente()) return
+        // Se vio hasta los créditos: se da por visto
+        Progreso.marcarVisto(prefs, itemTitulo, episodios[indiceEp].titulo)
+        cargarEpisodio(indiceEp + 1)
+    }
+
+    // Se ejecuta cada medio segundo (solo con el reproductor nativo)
+    private fun revisarSiguiente() {
+        val exo = player
+        val umbral = segundosFinal() * 1000L
+        val dur = exo?.duration ?: C.TIME_UNSET
+        // Videos cortos (menos de ~4,5 min con 90 s) no tienen ending que saltar
+        if (exo == null || modoWeb || !haySiguiente() || siguienteCancelado ||
+            exo.mediaItemCount == 0 || dur == C.TIME_UNSET || dur <= umbral * 3
+        ) {
+            if (ticksSiguiente != -1) ocultarSiguiente()
+            return
+        }
+        val restante = dur - exo.currentPosition
+        if (restante > umbral || restante <= 0) {
+            // Fuera de la zona del ending (por ejemplo, si se retrocede): se reinicia
+            if (ticksSiguiente != -1) ocultarSiguiente()
+            return
+        }
+        if (ticksSiguiente == -1) {
+            ticksSiguiente = 10
+        } else if (exo.playWhenReady && exo.playbackState == Player.STATE_READY) {
+            ticksSiguiente--   // en pausa o cargando, la cuenta espera
+        }
+        if (ticksSiguiente <= 0) {
+            pasarSiguienteAhora()
+            return
+        }
+        txtSiguiente.text = "Siguiente episodio en ${(ticksSiguiente + 1) / 2}"
+        panelSiguiente.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+    }
+
     // ---------- Picture-in-Picture ----------
 
     private val accionPipId = "com.mistream.app.PIP_ACCION"
@@ -1907,6 +2010,7 @@ class PlayerActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (::panelSiguiente.isInitialized) panelSiguiente.removeCallbacks(vigilanteSiguiente)
         quitarReceptorPip()
         validador.shutdownNow()
         player?.release()
