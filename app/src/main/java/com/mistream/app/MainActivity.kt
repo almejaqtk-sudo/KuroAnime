@@ -84,6 +84,7 @@ class MainActivity : Activity() {
     private lateinit var bannerTitulo: TextView
     private lateinit var bannerSub: TextView
     private lateinit var bannerPuntos: LinearLayout
+    private lateinit var filaContinuar: LinearLayout
     private lateinit var tituloUltimos: TextView
     private lateinit var listaUltimos: LinearLayout
     private lateinit var mensajeInicio: TextView
@@ -543,6 +544,7 @@ class MainActivity : Activity() {
         reiniciarTemporizadorBanner()
         if (bannerClave.isNotEmpty() && pestana == P_INICIO) renovarBanner()
         CrashLog.mostrarSiHay(this)
+        if (pestana == P_INICIO) construirContinuar()
         val urls = Repositorio.leerUrls(prefs)
         val ver = prefs.getInt("modulos_ver", 0)
         if (ver != versionCargada) {
@@ -1686,7 +1688,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun abrirDetalle(item: Item) {
+    private fun abrirDetalle(item: Item, reanudar: Boolean = false) {
         val clave = Favoritos.clave(item.fuente, item.id, item.modulo, item.titulo, item.portada)
         val guardado = Favoritos.datos(prefs, clave)
         val meta = guardado?.optString("meta")?.takeIf { !it.isNullOrBlank() }
@@ -1699,6 +1701,7 @@ class MainActivity : Activity() {
         intent.putExtra("descripcion", item.descripcion)
         intent.putExtra("meta", meta)
         intent.putExtra("episodios", ModuloParser.episodiosAJson(item.episodios))
+        intent.putExtra("reanudar", reanudar)
         // Se manda el enlace y el módulo directamente: así el anime abre aunque venga de un filtro o de la búsqueda
         intent.putExtra("id", item.id)
         intent.putExtra("fuente", item.fuente)
@@ -1850,6 +1853,10 @@ class MainActivity : Activity() {
             bannerContenedor,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, altoBanner)
         )
+
+        filaContinuar = LinearLayout(this)
+        filaContinuar.orientation = LinearLayout.VERTICAL
+        col.addView(filaContinuar)
 
         // Últimos episodios
         tituloUltimos = TextView(this)
@@ -2150,7 +2157,72 @@ class MainActivity : Activity() {
     }
 
     // Últimos episodios en vertical: filas de 3 tarjetas; al llegar al final se cargan más solas
+    private fun construirContinuar() {
+        if (!::filaContinuar.isInitialized) return
+        filaContinuar.removeAllViews()
+        // Solo lo del módulo elegido
+        val lista = Continuar.leer(prefs).mapNotNull { o ->
+            val modulo = o.optString("m")
+            val item = Item(
+                titulo = o.optString("t"), episodios = emptyList(), portada = o.optString("p"),
+                descripcion = o.optString("d"), modulo = modulo, id = o.optString("id"),
+                fuente = modulosCargados.firstOrNull { it.nombre == modulo }?.fuente ?: ""
+            )
+            if (moduloPasa(item) && item.fuente.isNotEmpty()) item else null
+        }
+        if (lista.isEmpty()) return
+
+        fun texto(t: String, tam: Float, color: Int) = TextView(this).apply {
+            text = t
+            textSize = tam
+            setTextColor(color)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val cabecera = texto("Continuar viendo", 22f, Color.WHITE)
+        cabecera.setTypeface(null, Typeface.BOLD)
+        cabecera.setPadding(dp(16), dp(6), dp(16), dp(12))
+        filaContinuar.addView(cabecera)
+
+        val fila = LinearLayout(this)
+        fila.setPadding(dp(16), 0, dp(6), dp(14))
+        for (item in lista) {
+            val ep = Progreso.ultimo(prefs, item.titulo) ?: ""
+            val seg = Progreso.posicion(prefs, item.titulo, ep) / 1000
+            val estado = when {
+                seg > 0 -> "$ep · %d:%02d".format(seg / 60, seg % 60)
+                Progreso.esVisto(prefs, item.titulo, ep) -> "$ep visto"
+                else -> ep
+            }
+            val tarjeta = LinearLayout(this)
+            tarjeta.orientation = LinearLayout.VERTICAL
+            val img = ImageView(this)
+            img.scaleType = ImageView.ScaleType.CENTER_CROP
+            img.background = Ui.fondo(this, Ui.FONDO, 12)
+            img.clipToOutline = true
+            tarjeta.addView(img, LinearLayout.LayoutParams(dp(112), dp(160)))
+            ImageLoader.cargar(item.portada, img, item.titulo)
+            tarjeta.addView(texto(item.titulo, 13f, Color.WHITE))
+            tarjeta.addView(texto(estado, 12f, Ui.ROSA))
+            tarjeta.setOnClickListener { abrirDetalle(item, true) }
+            tarjeta.setOnLongClickListener {
+                Continuar.quitar(prefs, item.titulo, item.modulo)
+                construirContinuar()
+                Toast.makeText(this, "Quitado de Continuar viendo", Toast.LENGTH_SHORT).show()
+                true
+            }
+            val lp = LinearLayout.LayoutParams(dp(112), LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.rightMargin = dp(10)
+            fila.addView(tarjeta, lp)
+        }
+        val scroll = android.widget.HorizontalScrollView(this)
+        scroll.isHorizontalScrollBarEnabled = false
+        scroll.addView(fila)
+        filaContinuar.addView(scroll)
+    }
+
     private fun construirListaUltimos() {
+        construirContinuar()
         val yAnterior = vistaInicio.scrollY
         cargarHoy()
         listaUltimos.removeAllViews()

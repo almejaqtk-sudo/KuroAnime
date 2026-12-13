@@ -180,6 +180,7 @@ class DetalleActivity : Activity() {
         actualizarFav()
         calcularAccion()
         if (episodios.isEmpty()) cargarEpisodiosRemotos() else prefetch()
+        reanudarSiToca()
         cargarRelacionadosAutomaticos()
     }
 
@@ -825,6 +826,7 @@ class DetalleActivity : Activity() {
                     ajustarAlturaLista()
                     calcularAccion()
                     prefetch()
+                    reanudarSiToca()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -853,11 +855,22 @@ class DetalleActivity : Activity() {
         }
     }
 
+    private var reanudado = false
+
+    // Al entrar desde "Continuar viendo" se abre directamente el episodio que toca
+    private fun reanudarSiToca() {
+        if (reanudado || !intent.getBooleanExtra("reanudar", false) || episodios.isEmpty()) return
+        reanudado = true
+        calcularAccion()
+        reproducir(indiceAccion)
+    }
+
     private fun reproducir(indice: Int) {
         if (indice !in episodios.indices) {
             Toast.makeText(this, "Sin episodios", Toast.LENGTH_SHORT).show()
             return
         }
+        Continuar.registrar(prefs, titulo, portada, descripcionActual, moduloItem, idItem)
         val s = episodios[indice].servidores
         when {
             // Módulos AnimeHub: primero se buscan los servidores que funcionan y se elige uno
