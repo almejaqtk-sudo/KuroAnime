@@ -1903,49 +1903,111 @@ class MainActivity : Activity() {
         if (clave == bannerClave) return
         bannerClave = clave
         val m = moduloMas()
-        ponerBanner(emptyList(), true)
+        if (m == null) {
+            // Módulo sin catálogo: se usan los del inicio
+            ponerBanner(propios.filter { it.portada.isNotBlank() }.shuffled().take(6), false)
+            return
+        }
         val enInicio = (propios + itemsMas).map { it.titulo.trim().lowercase() }.toSet()
+        // La tanda preparada la vez anterior sale al instante; mientras, se prepara la próxima
+        val guardados = leerBanner(m).filter { it.titulo.trim().lowercase() !in enInicio }
+        bannerVistos.addAll(guardados.map { it.titulo.trim().lowercase() })
+        ponerBanner(guardados, guardados.isEmpty())
         val vistos = bannerVistos.toSet()
         Thread {
-            val elegidos = LinkedHashMap<String, Item>()
-            fun tomar(lista: List<Item>, max: Int) {
-                lista.filter {
-                    val t = it.titulo.trim().lowercase()
-                    it.portada.isNotBlank() && t !in enInicio && t !in vistos && t !in elegidos
-                }.shuffled().take(max).forEach { elegidos[it.titulo.trim().lowercase()] = it }
+            var nuevos = buscarBanner(m, enInicio + vistos) { parcial ->
+                // Primera vez: se van mostrando según llegan
+                if (guardados.isEmpty()) runOnUiThread { if (clave == bannerClave) sumarBanner(parcial) }
             }
-            if (m != null) {
-                fun pedir(filtros: Map<String, String>, pagina: Int): List<Item> = try {
-                    MotorHub.catalogo(m.fuente, filtros, pagina)
-                } catch (e: Exception) {
-                    emptyList()
-                }
-                // Un anime por cada género, con géneros al azar
-                val genero = m.filtros.firstOrNull {
-                    Regex("g[eé]nero|genre|categor").containsMatchIn((it.nombre + " " + it.clave).lowercase())
-                }
-                if (genero != null) {
-                    for ((_, valor) in genero.opciones.shuffled().take(8)) {
-                        if (elegidos.size >= 6) break
-                        tomar(pedir(mapOf(genero.clave to valor), 1), 1)
+            if (guardados.isEmpty()) {
+                val primeros = nuevos
+                runOnUiThread {
+                    if (clave == bannerClave && primeros.isEmpty()) {
+                        ponerBanner(propios.filter { it.portada.isNotBlank() }.shuffled().take(6), false)
                     }
                 }
-                // Si el módulo no tiene géneros (o faltan), páginas al azar del catálogo
-                for (pagina in (2..8).shuffled().take(2) + 1) {
+                nuevos = buscarBanner(m, enInicio + vistos + primeros.map { it.titulo.trim().lowercase() }) {}
+            }
+            guardarBanner(m, nuevos)
+            // Las portadas de la próxima vez quedan ya descargadas
+            for (it in nuevos) ImageLoader.precargarBanner(it.portada, it.titulo)
+        }.start()
+    }
+
+    // Busca hasta 6 animes pidiendo varios géneros a la vez
+    private fun buscarBanner(m: Modulo, excluir: Set<String>, alLlegar: (List<Item>) -> Unit): List<Item> {
+        val genero = m.filtros.firstOrNull {
+            Regex("g[eé]nero|genre|categor").containsMatchIn((it.nombre + " " + it.clave).lowercase())
+        }
+        val porGenero = genero?.opciones?.shuffled()?.take(8)?.map { mapOf(genero.clave to it.second) to 1 }
+            ?: emptyList()
+        val paginas = ((2..8).shuffled().take(2) + 1).map { emptyMap<String, String>() to it }
+        val elegidos = LinkedHashMap<String, Item>()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            for (grupo in listOf(porGenero, paginas)) {
+                if (elegidos.size >= 6) break
+                val cola = java.util.concurrent.ExecutorCompletionService<List<Item>>(pool)
+                for ((filtros, pagina) in grupo) cola.submit(java.util.concurrent.Callable<List<Item>> {
+                    try {
+                        MotorHub.catalogo(m.fuente, filtros, pagina)
+                    } catch (e: Exception) {
+                        emptyList()
+                    }
+                })
+                for (i in grupo.indices) {
+                    val max = if (grupo === porGenero) 1 else 6 - elegidos.size
+                    cola.take().get().filter {
+                        val t = it.titulo.trim().lowercase()
+                        it.portada.isNotBlank() && t !in excluir && t !in elegidos
+                    }.shuffled().take(max).forEach { elegidos[it.titulo.trim().lowercase()] = it }
+                    if (elegidos.isNotEmpty()) alLlegar(elegidos.values.toList())
                     if (elegidos.size >= 6) break
-                    tomar(pedir(emptyMap(), pagina), 6 - elegidos.size)
                 }
             }
-            runOnUiThread {
-                if (clave != bannerClave) return@runOnUiThread
-                val lista = elegidos.values.toList()
-                if (lista.isNotEmpty()) Repositorio.agregarARegistro(lista)
-                bannerVistos.addAll(elegidos.keys)
-                if (bannerVistos.size > 60) bannerVistos.clear()
-                // Sin conexión o sin catálogo: se usan los del inicio
-                ponerBanner(lista.ifEmpty { propios.filter { it.portada.isNotBlank() }.shuffled().take(6) }, false)
-            }
-        }.start()
+        } finally {
+            pool.shutdownNow()
+        }
+        return elegidos.values.take(6)
+    }
+
+    // Añade los recién llegados sin reiniciar el carrusel
+    private fun sumarBanner(lista: List<Item>) {
+        Repositorio.agregarARegistro(lista)
+        bannerVistos.addAll(lista.map { it.titulo.trim().lowercase() })
+        if (bannerItems.isEmpty()) {
+            ponerBanner(lista, false)
+        } else if (lista.size > bannerItems.size) {
+            for (it in lista.drop(bannerItems.size)) ImageLoader.precargarBanner(it.portada, it.titulo)
+            bannerItems = lista
+            pintarPuntos()
+        }
+    }
+
+    private fun guardarBanner(m: Modulo, lista: List<Item>) {
+        if (lista.isEmpty()) return
+        val arr = org.json.JSONArray()
+        for (i in lista) arr.put(
+            org.json.JSONObject().put("t", i.titulo).put("p", i.portada).put("d", i.descripcion)
+                .put("m", i.modulo).put("id", i.id).put("u", i.ultimo)
+        )
+        prefs.edit().putString("banner_" + m.nombre, arr.toString()).apply()
+    }
+
+    private fun leerBanner(m: Modulo): List<Item> = try {
+        val arr = org.json.JSONArray(prefs.getString("banner_" + m.nombre, "[]"))
+        val lista = (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            Item(
+                titulo = o.getString("t"), episodios = emptyList(), portada = o.getString("p"),
+                descripcion = o.optString("d"), modulo = o.optString("m"),
+                ultimo = o.optString("u"), id = o.optString("id"), fuente = m.fuente
+            )
+        }
+        Repositorio.agregarARegistro(lista)
+        lista
+    } catch (e: Exception) {
+        emptyList()
     }
 
     private fun ponerBanner(lista: List<Item>, cargando: Boolean) {
