@@ -658,6 +658,13 @@ class MainActivity : Activity() {
             (moduloSel == null || it.nombre == moduloSel)
     }
 
+    // Las listas de episodios de favoritos se interpretan una sola vez
+    private val episodiosLeidos = android.util.LruCache<String, List<Episodio>>(200)
+
+    private fun episodiosGuardados(json: String): List<Episodio> =
+        episodiosLeidos.get(json)
+            ?: ModuloParser.episodiosDeJson(json).also { episodiosLeidos.put(json, it) }
+
     private fun actualizar() {
         val favs = Favoritos.leer(prefs)
 
@@ -717,7 +724,7 @@ class MainActivity : Activity() {
                 val guardados = claves.mapNotNull { clave ->
                     val d = Favoritos.datos(prefs, clave)
                     if (d != null) Item(
-                        titulo = d.optString("titulo"), episodios = ModuloParser.episodiosDeJson(d.optString("episodios", "[]")),
+                        titulo = d.optString("titulo"), episodios = episodiosGuardados(d.optString("episodios", "[]")),
                         portada = d.optString("portada"), descripcion = d.optString("descripcion"),
                         modulo = d.optString("modulo"), id = d.optString("id"), fuente = d.optString("fuente")
                     ) else null
@@ -1643,6 +1650,7 @@ class MainActivity : Activity() {
                         is Set<*> -> values.put(k, JSONArray(v.toList()))
                     }
                 }
+                if (values.has("favoritos_datos")) values.put("favoritos_datos", Favoritos.exportar(prefs))
                 root.put("app", "AniKai"); root.put("version", 1); root.put("preferences", values)
                 contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(root.toString(2)) }
                 Toast.makeText(this, "Copia de seguridad guardada", Toast.LENGTH_LONG).show()
@@ -2135,7 +2143,9 @@ class MainActivity : Activity() {
         if (visibles.isEmpty()) return
         val todo = HashSet(prefs.getStringSet("conocidos_$moduloSel", emptySet()) ?: emptySet())
         if (todo.size > 600) todo.clear()
-        visibles.take(24).forEach { todo.add(claveAviso(it)) }
+        var cambio = false
+        visibles.take(24).forEach { if (todo.add(claveAviso(it))) cambio = true }
+        if (!cambio) return
         prefs.edit().putStringSet("conocidos_$moduloSel", todo).apply()
     }
 

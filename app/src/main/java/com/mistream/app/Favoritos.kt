@@ -12,23 +12,84 @@ object Favoritos {
         return "anime:" + digest.take(12).joinToString("") { "%02x".format(it) }
     }
 
+    private var crudo: String? = null               // texto ya leído
+    private var cacheDatos = org.json.JSONObject()
+
+    // El código de cada módulo se guarda una sola vez, en un archivo aparte
+    private fun fuentes(): SharedPreferences =
+        KuroApp.contexto.getSharedPreferences("favoritos_fuentes", 0)
+
+    private fun separarFuente(o: org.json.JSONObject): Boolean {
+        val fuente = o.optString("fuente")
+        if (fuente.isEmpty()) return false
+        val ref = "f${fuente.hashCode()}_${fuente.length}"
+        if (!fuentes().contains(ref)) fuentes().edit().putString(ref, fuente).apply()
+        o.remove("fuente")
+        o.put("fuente_ref", ref)
+        return true
+    }
+
+    @Synchronized
+    private fun todosLosDatos(prefs: SharedPreferences): org.json.JSONObject {
+        val texto = prefs.getString("favoritos_datos", "{}") ?: "{}"
+        if (texto == crudo) return cacheDatos
+        cacheDatos = try { org.json.JSONObject(texto) } catch (_: Exception) { org.json.JSONObject() }
+        crudo = texto
+        // Convierte una vez los favoritos guardados con el formato anterior
+        var cambio = false
+        val claves = cacheDatos.keys()
+        while (claves.hasNext()) {
+            val o = cacheDatos.optJSONObject(claves.next()) ?: continue
+            if (separarFuente(o)) cambio = true
+        }
+        if (cambio) escribir(prefs)
+        return cacheDatos
+    }
+
+    private fun escribir(prefs: SharedPreferences) {
+        val texto = cacheDatos.toString()
+        crudo = texto
+        prefs.edit().putString("favoritos_datos", texto).apply()
+    }
+
     fun guardarDatos(
         prefs: SharedPreferences, clave: String, titulo: String, portada: String,
         descripcion: String, meta: String, id: String, fuente: String, modulo: String, episodios: String
     ) {
-        val todos = try { org.json.JSONObject(prefs.getString("favoritos_datos", "{}") ?: "{}") }
-        catch (_: Exception) { org.json.JSONObject() }
-        todos.put(clave, org.json.JSONObject().apply {
+        val todos = todosLosDatos(prefs)
+        val nuevo = org.json.JSONObject().apply {
             put("titulo", titulo); put("portada", portada); put("descripcion", descripcion)
             put("meta", meta); put("id", id); put("fuente", fuente); put("modulo", modulo)
             put("episodios", episodios)
-        })
-        prefs.edit().putString("favoritos_datos", todos.toString()).apply()
+        }
+        separarFuente(nuevo)
+        // Si no cambió nada no se vuelve a escribir (escribir frena al volver atrás)
+        val viejo = todos.optJSONObject(clave)
+        val campos = listOf("titulo", "portada", "descripcion", "meta", "id", "fuente_ref", "modulo", "episodios")
+        if (viejo != null && campos.all { viejo.optString(it) == nuevo.optString(it) }) return
+        todos.put(clave, nuevo)
+        escribir(prefs)
     }
 
-    fun datos(prefs: SharedPreferences, clave: String): org.json.JSONObject? = try {
-        org.json.JSONObject(prefs.getString("favoritos_datos", "{}") ?: "{}").optJSONObject(clave)
-    } catch (_: Exception) { null }
+    // Para la copia de seguridad: cada favorito vuelve a llevar el código de su módulo
+    fun exportar(prefs: SharedPreferences): String {
+        val salida = org.json.JSONObject()
+        val claves = todosLosDatos(prefs).keys()
+        while (claves.hasNext()) {
+            val clave = claves.next()
+            datos(prefs, clave)?.let { it.remove("fuente_ref"); salida.put(clave, it) }
+        }
+        return salida.toString()
+    }
+
+    fun datos(prefs: SharedPreferences, clave: String): org.json.JSONObject? {
+        val o = todosLosDatos(prefs).optJSONObject(clave) ?: return null
+        val copia = org.json.JSONObject()
+        val campos = o.keys()
+        while (campos.hasNext()) { val c = campos.next(); copia.put(c, o.get(c)) }
+        copia.put("fuente", fuentes().getString(o.optString("fuente_ref"), "") ?: "")
+        return copia
+    }
 
     fun leer(prefs: SharedPreferences): MutableSet<String> {
         val set = linkedSetOf<String>()
