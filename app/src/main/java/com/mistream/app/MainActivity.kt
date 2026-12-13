@@ -2099,6 +2099,34 @@ class MainActivity : Activity() {
         handler.postDelayed(rotarBanner, 4000)
     }
 
+    private var conocidos: Set<String> = emptySet()   // lo que ya había al entrar
+    private var conocidosClave = ""
+
+    private fun claveAviso(item: Item) = item.titulo + "|" + item.ultimo
+
+    // ESTRENO: primer episodio. NUEVO: no estaba la última vez que entraste.
+    private fun avisoDe(item: Item): String? {
+        val clave = "conocidos_$moduloSel|${KuroApp.sesion}"
+        if (clave != conocidosClave) {
+            conocidosClave = clave
+            conocidos = HashSet(prefs.getStringSet("conocidos_$moduloSel", emptySet()) ?: emptySet())
+        }
+        val primero = Regex("(?i)^\\s*(episodio|cap[ií]tulo|ep\\.?)\\s*0*1\\s*$").matches(item.ultimo)
+        return when {
+            primero -> "ESTRENO"
+            conocidos.isNotEmpty() && claveAviso(item) !in conocidos -> "NUEVO"
+            else -> null
+        }
+    }
+
+    private fun recordarRecientes() {
+        if (visibles.isEmpty()) return
+        val todo = HashSet(prefs.getStringSet("conocidos_$moduloSel", emptySet()) ?: emptySet())
+        if (todo.size > 600) todo.clear()
+        visibles.take(24).forEach { todo.add(claveAviso(it)) }
+        prefs.edit().putStringSet("conocidos_$moduloSel", todo).apply()
+    }
+
     // Últimos episodios en vertical: filas de 3 tarjetas; al llegar al final se cargan más solas
     private fun construirListaUltimos() {
         val yAnterior = vistaInicio.scrollY
@@ -2125,8 +2153,26 @@ class MainActivity : Activity() {
                 img.scaleType = ImageView.ScaleType.CENTER_CROP
                 img.background = Ui.fondo(this, Ui.PILDORA, 14)
                 Ui.redondear(img, dp(14).toFloat())
-                tarjeta.addView(img, LinearLayout.LayoutParams(ancho, alto))
+                val marco = FrameLayout(this)
+                marco.addView(img, FrameLayout.LayoutParams(ancho, alto))
+                tarjeta.addView(marco, LinearLayout.LayoutParams(ancho, alto))
                 ImageLoader.cargar(item.portada, img, item.titulo)
+                // Solo las primeras filas son lanzamientos recientes
+                val aviso = if (inicio + c < 24) avisoDe(item) else null
+                if (aviso != null) {
+                    val b = TextView(this)
+                    b.text = aviso
+                    b.setTextColor(Color.WHITE)
+                    b.textSize = 11f
+                    b.setTypeface(null, Typeface.BOLD)
+                    b.setPadding(dp(8), dp(3), dp(8), dp(3))
+                    b.background = Ui.fondo(this, if (aviso == "ESTRENO") Color.rgb(226, 18, 36) else Ui.ROSA, 8)
+                    val lpb = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT
+                    )
+                    lpb.setMargins(dp(6), dp(6), 0, 0)
+                    marco.addView(b, lpb)
+                }
 
                 val txt = TextView(this)
                 txt.text = item.titulo
@@ -2161,6 +2207,7 @@ class MainActivity : Activity() {
         val lpMas = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52))
         lpMas.topMargin = dp(4)
         listaUltimos.addView(botonMas, lpMas)
+        recordarRecientes()
         vistaInicio.post { vistaInicio.scrollTo(0, yAnterior) }
         vistaInicio.post { revisarFinInicio() }
     }
