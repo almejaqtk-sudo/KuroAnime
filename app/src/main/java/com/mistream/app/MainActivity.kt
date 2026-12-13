@@ -2057,7 +2057,7 @@ class MainActivity : Activity() {
     private fun ponerTextoBanner(item: Item) {
         bannerTitulo.text = item.titulo
         val etiqueta = if (item.ultimo.isNotEmpty()) item.ultimo else (item.episodios.lastOrNull()?.titulo ?: "")
-        bannerSub.text = etiqueta
+        bannerSub.text = if (etiqueta.startsWith("Ver ")) "" else etiqueta
         bannerSub.visibility = if (etiqueta.isEmpty()) View.GONE else View.VISIBLE
     }
 
@@ -2104,6 +2104,17 @@ class MainActivity : Activity() {
 
     private fun claveAviso(item: Item) = item.titulo + "|" + item.ultimo
 
+    private var hoySesion = -1
+
+    // Consulta una vez por entrada qué salió hoy y repinta las etiquetas
+    private fun cargarHoy() {
+        if (hoySesion == KuroApp.sesion) return
+        hoySesion = KuroApp.sesion
+        Thread {
+            if (Hoy.cargar()) runOnUiThread { if (!isFinishing) construirListaUltimos() }
+        }.start()
+    }
+
     // ESTRENO: primer episodio. NUEVO: no estaba la última vez que entraste.
     private fun avisoDe(item: Item): String? {
         val clave = "conocidos_$moduloSel|${KuroApp.sesion}"
@@ -2114,6 +2125,7 @@ class MainActivity : Activity() {
         val primero = Regex("(?i)^\\s*(episodio|cap[ií]tulo|ep\\.?)\\s*0*1\\s*$").matches(item.ultimo)
         return when {
             primero -> "ESTRENO"
+            Hoy.es(item.titulo, item.ultimo) -> "HOY"
             conocidos.isNotEmpty() && claveAviso(item) !in conocidos -> "NUEVO"
             else -> null
         }
@@ -2130,6 +2142,7 @@ class MainActivity : Activity() {
     // Últimos episodios en vertical: filas de 3 tarjetas; al llegar al final se cargan más solas
     private fun construirListaUltimos() {
         val yAnterior = vistaInicio.scrollY
+        cargarHoy()
         listaUltimos.removeAllViews()
         val columnas = 3
         val hueco = dp(10)
