@@ -864,7 +864,7 @@ class MainActivity : Activity() {
             for (n in nombres) {
                 val m = modulosCargados.firstOrNull { it.nombre == n }
                 lista.addView(
-                    filaModulo(n, m?.icono ?: "", m?.version ?: "", moduloSel == n) { elegir(n) }
+                    filaModulo(n, m?.icono?.ifEmpty { iconoDelCodigo(m.fuente) } ?: "", m?.version ?: "", moduloSel == n) { elegir(n) }
                 )
             }
         }
@@ -898,6 +898,18 @@ class MainActivity : Activity() {
             (resources.displayMetrics.widthPixels * 0.82f).toInt(),
             android.view.ViewGroup.LayoutParams.WRAP_CONTENT
         )
+    }
+
+    // Sin imagen declarada: se usa el ícono de la página que aparece en el código del módulo
+    private fun iconoDelCodigo(codigo: String): String {
+        val base = Regex("""(?i)\b\w*(?:base|site|domain|host)\w*["']?\s*[:=]\s*["'`]https?://([\w.-]+)""")
+        val cualquiera = Regex("""https?://([\w.-]+\.[a-z]{2,})""")
+        // Servicios de terceros que no son la página del módulo
+        val ajenos = Regex("google|gstatic|cdnjs|jsdelivr|github|anilist|jikan|kitsu|myanimelist|w3\\.org|schema\\.org")
+        val host = (base.findAll(codigo) + cualquiera.findAll(codigo))
+            .map { it.groupValues[1] }
+            .firstOrNull { !ajenos.containsMatchIn(it) } ?: return ""
+        return "https://www.google.com/s2/favicons?domain=$host&sz=128"
     }
 
     private fun filaModulo(
