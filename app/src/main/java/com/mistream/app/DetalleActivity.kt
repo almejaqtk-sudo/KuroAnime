@@ -208,7 +208,7 @@ class DetalleActivity : Activity() {
         img.background = Ui.fondo(this, Ui.PILDORA, 16)
         Ui.redondear(img, dp(16).toFloat())
         fila.addView(img, LinearLayout.LayoutParams(dp(120), dp(180)))
-        ImageLoader.cargar(portada, img)
+        ImageLoader.cargar(portada, img, titulo)
         if (portada.isNotEmpty()) img.setOnClickListener { verPortadaGrande() }
 
         val textos = LinearLayout(this)
@@ -417,7 +417,7 @@ class DetalleActivity : Activity() {
                 Ui.redondear(this, dp(8).toFloat())
             }
             fila.addView(imagen, LinearLayout.LayoutParams(dp(78), dp(104)))
-            if (rel.portada.isNotEmpty()) ImageLoader.cargar(rel.portada, imagen)
+            if (rel.portada.isNotEmpty()) ImageLoader.cargar(rel.portada, imagen, rel.titulo)
             val textos = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_VERTICAL

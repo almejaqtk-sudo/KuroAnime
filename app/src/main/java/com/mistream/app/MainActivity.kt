@@ -1926,8 +1926,17 @@ class MainActivity : Activity() {
                         ponerBanner(propios.filter { it.portada.isNotBlank() }.shuffled().take(6), false)
                     }
                 }
-                nuevos = buscarBanner(m, enInicio + vistos + primeros.map { it.titulo.trim().lowercase() }) {}
             }
+            // La próxima tanda: se buscan más y se quedan las de mejor imagen
+            val candidatos = buscarBanner(
+                m, enInicio + vistos + nuevos.map { it.titulo.trim().lowercase() }, 14
+            ) {}
+            val anchos = ArrayList<Pair<Item, Int>>()
+            for (c in candidatos) {
+                anchos.add(c to ImageLoader.anchoBanner(c.titulo, c.portada))
+                if (anchos.count { it.second >= 600 } >= 6) break
+            }
+            nuevos = anchos.sortedByDescending { it.second }.take(6).map { it.first }.shuffled()
             guardarBanner(m, nuevos)
             // Las portadas de la próxima vez quedan ya descargadas
             for (it in nuevos) ImageLoader.precargarBanner(it.portada, it.titulo)
@@ -1935,7 +1944,7 @@ class MainActivity : Activity() {
     }
 
     // Busca hasta 6 animes pidiendo varios géneros a la vez
-    private fun buscarBanner(m: Modulo, excluir: Set<String>, alLlegar: (List<Item>) -> Unit): List<Item> {
+    private fun buscarBanner(m: Modulo, excluir: Set<String>, cuantos: Int = 6, alLlegar: (List<Item>) -> Unit): List<Item> {
         val genero = m.filtros.firstOrNull {
             Regex("g[eé]nero|genre|categor").containsMatchIn((it.nombre + " " + it.clave).lowercase())
         }
@@ -1946,7 +1955,7 @@ class MainActivity : Activity() {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
         try {
             for (grupo in listOf(porGenero, paginas)) {
-                if (elegidos.size >= 6) break
+                if (elegidos.size >= cuantos) break
                 val cola = java.util.concurrent.ExecutorCompletionService<List<Item>>(pool)
                 for ((filtros, pagina) in grupo) cola.submit(java.util.concurrent.Callable<List<Item>> {
                     try {
@@ -1956,19 +1965,19 @@ class MainActivity : Activity() {
                     }
                 })
                 for (i in grupo.indices) {
-                    val max = if (grupo === porGenero) 1 else 6 - elegidos.size
+                    val max = if (grupo === porGenero) 1 else cuantos - elegidos.size
                     cola.take().get().filter {
                         val t = it.titulo.trim().lowercase()
                         it.portada.isNotBlank() && t !in excluir && t !in elegidos
                     }.shuffled().take(max).forEach { elegidos[it.titulo.trim().lowercase()] = it }
                     if (elegidos.isNotEmpty()) alLlegar(elegidos.values.toList())
-                    if (elegidos.size >= 6) break
+                    if (elegidos.size >= cuantos) break
                 }
             }
         } finally {
             pool.shutdownNow()
         }
-        return elegidos.values.take(6)
+        return elegidos.values.take(cuantos)
     }
 
     // Añade los recién llegados sin reiniciar el carrusel
@@ -2117,7 +2126,7 @@ class MainActivity : Activity() {
                 img.background = Ui.fondo(this, Ui.PILDORA, 14)
                 Ui.redondear(img, dp(14).toFloat())
                 tarjeta.addView(img, LinearLayout.LayoutParams(ancho, alto))
-                ImageLoader.cargar(item.portada, img)
+                ImageLoader.cargar(item.portada, img, item.titulo)
 
                 val txt = TextView(this)
                 txt.text = item.titulo
@@ -2179,7 +2188,7 @@ class MainActivity : Activity() {
                 img,
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, alto)
             )
-            ImageLoader.cargar(item.portada, img)
+            ImageLoader.cargar(item.portada, img, item.titulo)
 
             val txt = TextView(this@MainActivity)
             txt.text = item.titulo
@@ -2229,7 +2238,7 @@ class MainActivity : Activity() {
             marco.addView(
                 img, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             )
-            ImageLoader.cargar(item.portada, img)
+            ImageLoader.cargar(item.portada, img, item.titulo)
 
             run {
                 val etiquetas = listOf(item.tipo, item.estado).filter { it.isNotBlank() }

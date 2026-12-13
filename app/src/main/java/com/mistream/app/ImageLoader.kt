@@ -30,6 +30,8 @@ object ImageLoader {
     private val pool = Executors.newFixedThreadPool(4)
     // Aparte para no frenar las portadas: búsqueda de la versión HD del banner
     private val poolHD = Executors.newFixedThreadPool(2)
+    private val poolPortadas = Executors.newSingleThreadExecutor()
+    private const val ANCHO_PORTADA = 400
     private var carpeta: File? = null
 
     private fun dir(): File {
@@ -121,7 +123,41 @@ object ImageLoader {
         return Bitmap.createScaledBitmap(bmp, ancho, alto, true)
     }
 
-    fun cargar(url: String, vista: ImageView) = poner(url, url, vista, false)
+    // Con título, si la portada del sitio es chica se cambia por la de Kitsu / AniList / MyAnimeList
+    fun cargar(url: String, vista: ImageView, titulo: String = "") {
+        if (url.isEmpty() || titulo.isBlank()) {
+            poner(url, url, vista, false)
+            return
+        }
+        val clave = url + "#hd"
+        vista.tag = clave
+        cache.get(clave)?.let { vista.setImageBitmap(it); return }
+        vista.setImageDrawable(cache.get(url))
+        pool.execute {
+            try {
+                if (vista.tag != clave) return@execute
+                val sitio = obtener(url)
+                if (sitio != null) vista.post { if (vista.tag == clave && vista.drawable == null) vista.setImageBitmap(sitio) }
+                val ancho = anchoDe(url)
+                if (ancho >= ANCHO_PORTADA) return@execute
+                // De una en una: los servicios limitan las consultas seguidas
+                poolPortadas.execute {
+                    try {
+                        if (vista.tag != clave) return@execute
+                        val hd = buscarPosterHD(titulo, ANCHO_PORTADA, "p:") ?: return@execute
+                        if (anchoDe(hd) < ancho * 1.25) return@execute
+                        val grande = obtener(hd) ?: return@execute
+                        cache.put(clave, grande)
+                        vista.post { if (vista.tag == clave) vista.setImageBitmap(grande) }
+                    } catch (e: Exception) {
+                        // se queda la del sitio
+                    }
+                }
+            } catch (e: Exception) {
+                // queda el fondo gris
+            }
+        }
+    }
 
     // Para el visor de pantalla completa: muestra al instante la versión pequeña (si ya está en memoria)
     // y la cambia por una de mayor calidad (hasta 2048 px de ancho) cuando termina de leerla.
@@ -393,10 +429,11 @@ object ImageLoader {
 
     // Devuelve la URL del póster más grande que coincida con el título, o null.
     // El resultado se guarda (también "no encontrado", por unos días) para no repetir la consulta.
-    private fun buscarPosterHD(titulo: String): String? {
+    private fun buscarPosterHD(titulo: String, meta: Int = anchoPantalla(), prefijo: String = ""): String? {
         val limpio = limpiarTitulo(titulo)
-        val clave = normalizar(limpio)
-        if (clave.length < 3) return null
+        val nombre = normalizar(limpio)
+        if (nombre.length < 3) return null
+        val clave = prefijo + nombre
         synchronized(bloqueos.getOrPut(clave) { Any() }) {
             val prefs = KuroApp.contexto.getSharedPreferences("hdbanner2", Context.MODE_PRIVATE)
             val guardado = prefs.getString(clave, null)
@@ -413,7 +450,6 @@ object ImageLoader {
                 { q -> candidatosAniList(q) },
                 { q -> candidatosJikan(q) }
             )
-            val meta = anchoPantalla()
             var mejorUrl: String? = null
             var mejorAncho = 0
             var algunaRespondio = false
@@ -445,6 +481,13 @@ object ImageLoader {
             }
             return mejorUrl
         }
+    }
+
+    // Ancho de la mejor imagen que se puede conseguir (se llama fuera del hilo principal)
+    fun anchoBanner(titulo: String, url: String): Int = try {
+        maxOf(anchoDe(url), buscarPosterHD(titulo)?.let { anchoDe(it) } ?: 0)
+    } catch (e: Exception) {
+        0
     }
 
     private fun mejorarBanner(titulo: String, url: String, clave: String, vista: ImageView?) {
