@@ -132,7 +132,8 @@ object ImageLoader {
         val clave = url + "#hd"
         vista.tag = clave
         cache.get(clave)?.let { vista.setImageBitmap(it); return }
-        vista.setImageBitmap(cache.get(url))
+        val previa = cache.get(url)
+        if (previa != null) vista.setImageBitmap(previa) else vista.setImageDrawable(null)
         pool.execute {
             try {
                 if (vista.tag != clave) return@execute
@@ -140,6 +141,15 @@ object ImageLoader {
                 if (sitio != null) vista.post { if (vista.tag == clave && vista.drawable == null) vista.setImageBitmap(sitio) }
                 val ancho = anchoDe(url)
                 if (ancho >= ANCHO_PORTADA) return@execute
+                val guardada = KuroApp.contexto.getSharedPreferences("hdbanner2", Context.MODE_PRIVATE)
+                    .getString("p:" + normalizar(limpiarTitulo(titulo)), null)
+                if (guardada != null && !guardada.startsWith("-")) {
+                    if (anchoDe(guardada) >= ancho * 1.25) obtener(guardada)?.let { hd ->
+                        cache.put(clave, hd)
+                        vista.post { if (vista.tag == clave) vista.setImageBitmap(hd) }
+                    }
+                    return@execute
+                }
                 // De una en una: los servicios limitan las consultas seguidas
                 poolPortadas.execute {
                     try {
