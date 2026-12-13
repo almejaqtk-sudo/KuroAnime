@@ -132,7 +132,7 @@ object ImageLoader {
         val clave = url + "#hd"
         vista.tag = clave
         cache.get(clave)?.let { vista.setImageBitmap(it); return }
-        vista.setImageDrawable(cache.get(url))
+        vista.setImageBitmap(cache.get(url))
         pool.execute {
             try {
                 if (vista.tag != clave) return@execute
