@@ -1788,7 +1788,23 @@ class PlayerActivity : Activity() {
     }
 
     // Segundos antes del final en los que empieza la cuenta (por defecto 90 ≈ duración de un ending)
-    private fun segundosFinal(): Int = prefs.getInt("outro_seg", 90)
+    private fun segundosFinal(): Int = prefs.getInt("outro_seg", 105)
+
+    private var outroDe = -1       // episodio consultado
+    private var outroMs = -1L      // inicio real del outro, si se conoce
+
+    private fun buscarOutro(dur: Long) {
+        val i = indiceEp
+        if (outroDe == i) return
+        outroDe = i
+        outroMs = -1L
+        val titulo = itemTitulo
+        val numero = Regex("\\d+").findAll(episodios[i].titulo).lastOrNull()?.value?.toIntOrNull() ?: (i + 1)
+        Thread {
+            val ms = Outro.inicio(titulo, numero, dur, prefs)
+            runOnUiThread { if (outroDe == i) outroMs = ms }
+        }.start()
+    }
 
     private fun crearPanelSiguiente() {
         panelSiguiente = LinearLayout(this)
@@ -1849,7 +1865,10 @@ class PlayerActivity : Activity() {
         if (exo != null && !modoWeb && haySiguiente() && dur != C.TIME_UNSET && dur > 0 &&
             exo.currentPosition > 0 && dur - exo.currentPosition <= 4 * 60 * 1000L
         ) prefetchSiguiente()
-        // Videos cortos (menos de ~4,5 min con 90 s) no tienen ending que saltar
+        if (exo != null && !modoWeb && dur != C.TIME_UNSET && dur > 5 * 60 * 1000L &&
+            exo.currentPosition > 0
+        ) buscarOutro(dur)
+        // Videos cortos (menos de ~5 min) no tienen ending que saltar
         if (exo == null || modoWeb || !haySiguiente() || siguienteCancelado ||
             exo.mediaItemCount == 0 || dur == C.TIME_UNSET || dur <= umbral * 3
         ) {
@@ -1857,7 +1876,9 @@ class PlayerActivity : Activity() {
             return
         }
         val restante = dur - exo.currentPosition
-        if (restante > umbral || restante <= 0) {
+        val real = if (outroDe == indiceEp) outroMs else -1L
+        val antes = if (real > 0) exo.currentPosition < real else restante > umbral
+        if (antes || restante <= 0) {
             // Fuera de la zona del ending (por ejemplo, si se retrocede): se reinicia
             if (ticksSiguiente != -1) ocultarSiguiente()
             return
