@@ -1,4 +1,4 @@
-// HentaiLA - v5
+// HentaiLA - v6 (inicio con recién salidos y estrenos, como la portada de la web)
 // Filtros completos de la web (40 géneros multi, estado, orden, sin censura, letra, año) y leídos en vivo;
 // catálogo, ficha y servidores desde los datos internos de la web (/__data.json); cola + caché.
 const BASE_URL = 'https://hentaila.com';
@@ -109,7 +109,7 @@ const GENRES = [
   ['hardcore', 'Hardcore'], ['harem', 'Harem'], ['incesto', 'Incesto'], ['juegos-sexuales', 'Juegos Sexuales'],
   ['maids', 'Maids'], ['milfs', 'Milfs'], ['netorare', 'Netorare'], ['ninfomania', 'Ninfomanía'],
   ['ninjas', 'Ninjas'], ['orgias', 'Orgías'], ['oyakodon', 'Oyakodon'], ['paizuri', 'Paizuri'],
-  ['petit', 'Petit'], ['romance', 'Romance'], ['shota', 'Shota'], ['softcore', 'Softcore'],
+  ['petit', 'Petit'], ['romance', 'Romance'], ['softcore', 'Softcore'],
   ['succubus', 'Succubus'], ['suspenso', 'Suspenso'], ['teacher', 'Teacher'], ['tentaculos', 'Tentáculos'],
   ['tetonas', 'Tetonas'], ['threesome', 'Threesome'], ['vanilla', 'Vanilla'], ['violacion', 'Violación'],
   ['virgenes', 'Vírgenes'], ['yaoi', 'Yaoi'], ['yuri', 'Yuri']
@@ -172,8 +172,11 @@ function slugFromUrl(url) {
 
 function coverOf(id) { return id != null && id !== '' ? `${CDN}/covers/${id}.jpg` : ''; }
 
+const coverBySlug = new Map(); // slug -> portada (se llena con el catálogo)
+
 function itemFromResult(r) {
   if (!r || !r.slug || !r.title) return null;
+  if (r.id != null && r.id !== '') coverBySlug.set(r.slug, coverOf(r.id));
   return {
     title: String(r.title).replace(/\s+/g, ' ').trim(),
     url: `${BASE_URL}/media/${r.slug}`,
@@ -285,10 +288,103 @@ async function catalogPage(qs, page, key) {
   }
 }
 
+/* ---------- INICIO: recién salidos y estrenos (como la portada de la web) ---------- */
+// Convierte un elemento de la portada (episodio reciente o serie) en una tarjeta de serie.
+function mapHomeItem(x) {
+  if (!x || typeof x !== 'object') return null;
+  const m = (x.media && typeof x.media === 'object' && x.media) ||
+    (x.anime && typeof x.anime === 'object' && x.anime) ||
+    (x.series && typeof x.series === 'object' && x.series) || null;
+  const src = m && m.slug ? m : x;
+  if (!src.slug || !src.title) return null;
+  const hasNum = x.number != null && x.number !== '' && Number.isFinite(Number(x.number));
+  const isEpisode = hasNum && (m || x.mediaId != null || x.media_id != null);
+  let id = null;
+  if (m && m.id != null) id = m.id;
+  else if (x.mediaId != null) id = x.mediaId;
+  else if (x.media_id != null) id = x.media_id;
+  else if (!hasNum && x.id != null) id = x.id;
+  const slug = String(src.slug);
+  if (id != null && id !== '') coverBySlug.set(slug, coverOf(id));
+  const cat = src.category && src.category.name ? src.category.name : undefined;
+  return {
+    title: String(src.title).replace(/\s+/g, ' ').trim(),
+    url: `${BASE_URL}/media/${slug}`,
+    cover: id != null && id !== '' ? coverOf(id) : '',
+    sub: isEpisode ? `Episodio ${Number(x.number)}` : cat
+  };
+}
+
+// Busca en los datos de la portada las listas de tarjetas (cada una es una sección de la web)
+function collectSections(d) {
+  const out = [];
+  const seenArr = new Set();
+  const walk = (v, key, depth) => {
+    if (!v || typeof v !== 'object' || depth > 3) return;
+    if (Array.isArray(v)) {
+      if (seenArr.has(v)) return;
+      seenArr.add(v);
+      if (v.length >= 3 && v.length <= 100) {
+        const items = v.map(mapHomeItem).filter(Boolean);
+        if (items.length >= Math.ceil(v.length * 0.7)) out.push({ key: String(key), items });
+      }
+      return;
+    }
+    for (const k of Object.keys(v)) walk(v[k], k, depth + 1);
+  };
+  walk(d, '', 0);
+  return out;
+}
+
+const HOME_YES = /episod|air|latest|recent|ultim|nuev|new|estren|emisi|airing|ongoing|premier|release|fresh|today|hoy|week|semana|added|agregad/i;
+const HOME_NO = /popular|top|rank|best|rating|random|favorit|trend|slider|banner|carousel|hero|genre|categor|related/i;
+
+async function fillCovers(list) {
+  if (!list.some((it) => !it.cover)) return;
+  if (list.some((it) => !it.cover && !coverBySlug.has(slugFromUrl(it.url)))) {
+    try { await catalogPage('page=1', 1, 'cov'); } catch (_) {}
+  }
+  list.forEach((it) => { if (!it.cover) it.cover = coverBySlug.get(slugFromUrl(it.url)) || ''; });
+}
+
+// Lo que aparece en la pantalla de inicio de la app: primero lo de la portada de la web
+// (últimos episodios y estrenos), después las series en emisión. Páginas siguientes: el catálogo por recientes.
+async function latestList(page) {
+  const p = Math.max(1, Number(page) || 1);
+  if (p > 1) return catalogPage(`page=${p}`, p, 'home');
+
+  const out = [];
+  const seen = new Set();
+  const push = (it) => { if (it && it.url && !seen.has(it.url)) { seen.add(it.url); out.push(it); } };
+
+  try {
+    const d = await svelteData('/', 120000);
+    const secs = collectSections(d);
+    const pref = secs.filter((s) => HOME_YES.test(s.key) && !HOME_NO.test(s.key));
+    (pref.length ? pref : secs).forEach((s) => s.items.forEach(push));
+  } catch (e) {
+    try { api.log('HentaiLA inicio (datos): ' + ((e && e.message) || e)); } catch (_) {}
+  }
+
+  // Estrenos: series en emisión (igual que "En emisión" de la web)
+  if (out.length < 24) {
+    try {
+      (await catalogPage('status=emision&page=1', 1, 'emision'))
+        .forEach((it) => push(Object.assign({}, it, { sub: it.sub ? `${it.sub} · En emisión` : 'En emisión' })));
+    } catch (_) {}
+  }
+  // Último respaldo: el catálogo por recientes
+  if (out.length < 12) {
+    try { (await catalogPage('page=1', 1, 'home')).forEach(push); } catch (_) {}
+  }
+  await fillCovers(out);
+  return out.slice(0, 60);
+}
+
 return {
   id: 'hentaila',
   name: 'HentaiLA',
-  version: 5,
+  version: 6,
   baseUrl: BASE_URL,
 
   filters: FILTERS,
@@ -299,7 +395,7 @@ return {
     try {
       const d = await svelteData('/catalogo?page=1', 30 * 60 * 1000, 'genresIdsMap');
       const genres = Object.values(d.genresIdsMap || {})
-        .filter((g) => g && g.slug && g.name)
+        .filter((g) => g && g.slug && g.name && !/loli|shota/i.test(g.slug + ' ' + g.name))
         .map((g) => ({ v: g.slug, t: NICE_NAME[g.slug] || g.name }))
         .sort((a, b) => a.t.localeCompare(b.t, 'es'));
       const categories = Object.values(d.categoriesIdsMap || {})
@@ -319,9 +415,15 @@ return {
     return FILTERS;
   },
 
+  // "Últimos episodios" de la pantalla de inicio de la app
+  async latest(page = 1) {
+    return latestList(page);
+  },
+
   async home(page = 1) {
-    const p = Math.max(1, Number(page) || 1);
-    return catalogPage(`page=${p}`, p, 'home');
+    // Refleja la portada de HentaiLA: episodios recién publicados y estrenos.
+    // latestList obtiene las secciones recientes y conserva el catálogo como respaldo.
+    return latestList(page);
   },
 
   async search(query, page = 1, filters = {}) {
