@@ -1687,7 +1687,8 @@ class MainActivity : Activity() {
                         is Long -> editor.putLong(k, v)
                         is Double -> editor.putFloat(k, v.toFloat())
                         is String -> editor.putString(k, v)
-                        is JSONArray -> editor.putString(k, v.toString())
+                        // Las listas vuelven como conjunto de textos, igual que se guardaron
+                        is JSONArray -> editor.putStringSet(k, (0 until v.length()).map { v.getString(it) }.toSet())
                     }
                 }
                 editor.apply()
