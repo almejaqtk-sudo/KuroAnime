@@ -1107,8 +1107,11 @@ class PlayerActivity : Activity() {
             actualizarBarra()
             return
         }
+        val yaListos = listos?.takeIf { it.first == i }?.second
+        listos = null
+        precargado = -1
         Thread {
-            val buenos = try {
+            val buenos = yaListos ?: try {
                 if (sinNavegador.size > 1) Servidores.filtrarFuncionales(sinNavegador) else sinNavegador
             } catch (e: Exception) {
                 sinNavegador
@@ -1130,18 +1133,38 @@ class PlayerActivity : Activity() {
         }.start()
     }
 
-    // Mientras ves un episodio, deja listos los servidores del siguiente
+    // En los últimos minutos deja listos los servidores y el comienzo del siguiente episodio
+    private var precargado = -1                                  // episodio ya pedido
+    private var listos: Pair<Int, List<ServerLink>>? = null     // servidores ya comprobados
+
     private fun prefetchSiguiente() {
-        val sig = episodios.getOrNull(indiceEp + 1)?.servidores ?: return
-        if (sig.size == 1 && sig[0].tipo == "hub") {
-            Thread {
-                try {
+        val i = indiceEp + 1
+        val sig = episodios.getOrNull(i)?.servidores ?: return
+        if (precargado == i || sig.isEmpty()) return
+        precargado = i
+        val pref = prefs.getString("srv_pref", null)
+        Thread {
+            try {
+                val lista = if (sig.size == 1 && sig[0].tipo == "hub") {
                     MotorHub.resolverVideos(sig[0], prefs)
-                } catch (e: Exception) {
-                    // se intentará al llegar a ese episodio
+                } else {
+                    val directos = sig.filter { it.tipo != "external" }
+                    val buenos = if (directos.size > 1) Servidores.filtrarFuncionales(directos) else directos
+                    if (buenos.isNotEmpty()) runOnUiThread { listos = Pair(i, buenos) }
+                    buenos
                 }
-            }.start()
-        }
+                val s = lista.getOrNull(Servidores.indiceParecido(lista, pref).coerceAtLeast(0))
+                if (s != null && s.tipo != "embed" && s.tipo != "external") {
+                    Precarga.descargar(
+                        applicationContext, s,
+                        if (s.skipSsl) OkHttpDataSource.Factory(clienteSinSsl)
+                            .setDefaultRequestProperties(s.headers) else null
+                    )
+                }
+            } catch (e: Exception) {
+                // se cargará al llegar a ese episodio
+            }
+        }.start()
     }
 
     // Episodios de módulos AnimeHub: los servidores reales se piden al reproducir
@@ -1182,7 +1205,6 @@ class PlayerActivity : Activity() {
                         lista[0].tipo != "embed" && lista[0].tipo != "external" -> usarServidor(0)
                         else -> mostrarSelector()
                     }
-                    prefetchSiguiente()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -1743,7 +1765,7 @@ class PlayerActivity : Activity() {
             )
         }
 
-        val fuente = DefaultMediaSourceFactory(fuenteDatos)
+        val fuente = DefaultMediaSourceFactory(Precarga.lectura(this, fuenteDatos))
             .createMediaSource(builder.build())
         exo.setMediaSource(fuente, posInicial)
         exo.prepare()
@@ -1823,6 +1845,10 @@ class PlayerActivity : Activity() {
         val exo = player
         val umbral = segundosFinal() * 1000L
         val dur = exo?.duration ?: C.TIME_UNSET
+        // Faltan 4 minutos o menos: se prepara el siguiente
+        if (exo != null && !modoWeb && haySiguiente() && dur != C.TIME_UNSET && dur > 0 &&
+            exo.currentPosition > 0 && dur - exo.currentPosition <= 4 * 60 * 1000L
+        ) prefetchSiguiente()
         // Videos cortos (menos de ~4,5 min con 90 s) no tienen ending que saltar
         if (exo == null || modoWeb || !haySiguiente() || siguienteCancelado ||
             exo.mediaItemCount == 0 || dur == C.TIME_UNSET || dur <= umbral * 3

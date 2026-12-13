@@ -88,7 +88,8 @@ class MainActivity : Activity() {
     private lateinit var listaUltimos: LinearLayout
     private lateinit var mensajeInicio: TextView
     private var bannerItems: List<Item> = emptyList()
-    private var bannerClaves: List<String> = listOf("#inicial")
+    private var bannerClave = ""
+    private val bannerVistos = mutableSetOf<String>()
     private var bannerIdx = 0
     private var bannerFrenteA = true
     private val rotarBanner = object : Runnable {
@@ -540,6 +541,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         reiniciarTemporizadorBanner()
+        if (bannerClave.isNotEmpty() && pestana == P_INICIO) renovarBanner()
         CrashLog.mostrarSiHay(this)
         val urls = Repositorio.leerUrls(prefs)
         val ver = prefs.getInt("modulos_ver", 0)
@@ -1875,26 +1877,7 @@ class MainActivity : Activity() {
 
     // Se llama cada vez que cambia la lista del inicio
     private fun construirInicio() {
-        // Banner: 6 animes al azar de los que hay en el inicio. Se eligen una vez y se conservan mientras sigan
-        // en la lista (así no cambian al cargar más); al cambiar de módulo o abrir la app salen otros.
-        val pool = visibles.filter { it.portada.isNotBlank() }.distinctBy { it.titulo }
-        val actuales = bannerItems.map { it.id + "|" + it.titulo }
-        val conservados = actuales.mapNotNull { k -> pool.firstOrNull { (it.id + "|" + it.titulo) == k } }
-        val clavesConservadas = conservados.map { it.id + "|" + it.titulo }.toSet()
-        val nuevosAlAzar = pool.filter { (it.id + "|" + it.titulo) !in clavesConservadas }
-            .shuffled().take((6 - conservados.size).coerceAtLeast(0))
-        val candidatos = (conservados + nuevosAlAzar).take(6)
-        val claves = candidatos.map { it.id + "|" + it.titulo }
-        if (claves != bannerClaves) {
-            bannerClaves = claves
-            bannerItems = candidatos
-            bannerIdx = 0
-            val lp = bannerContenedor.layoutParams
-            lp.height = if (candidatos.isEmpty()) altoEstado + dp(80) else altoBanner
-            bannerContenedor.layoutParams = lp
-            fijarBanner()
-            reiniciarTemporizadorBanner()
-        }
+        renovarBanner()
 
         val vacio = visibles.isEmpty()
         mensajeInicio.visibility = if (vacio) View.VISIBLE else View.GONE
@@ -1905,6 +1888,74 @@ class MainActivity : Activity() {
         }
         tituloUltimos.visibility = if (vacio) View.GONE else View.VISIBLE
         construirListaUltimos()
+    }
+
+    // Banner: animes al azar del catálogo, de géneros distintos y que no estén en el inicio.
+    // Cambian al entrar a la app o al cambiar de módulo.
+    private fun renovarBanner() {
+        val clave = "$moduloSel|${KuroApp.sesion}"
+        val propios = todos.filter { moduloPasa(it) }
+        if (propios.isEmpty()) {
+            bannerClave = ""
+            ponerBanner(emptyList(), false)
+            return
+        }
+        if (clave == bannerClave) return
+        bannerClave = clave
+        val m = moduloMas()
+        ponerBanner(emptyList(), true)
+        val enInicio = (propios + itemsMas).map { it.titulo.trim().lowercase() }.toSet()
+        val vistos = bannerVistos.toSet()
+        Thread {
+            val elegidos = LinkedHashMap<String, Item>()
+            fun tomar(lista: List<Item>, max: Int) {
+                lista.filter {
+                    val t = it.titulo.trim().lowercase()
+                    it.portada.isNotBlank() && t !in enInicio && t !in vistos && t !in elegidos
+                }.shuffled().take(max).forEach { elegidos[it.titulo.trim().lowercase()] = it }
+            }
+            if (m != null) {
+                fun pedir(filtros: Map<String, String>, pagina: Int): List<Item> = try {
+                    MotorHub.catalogo(m.fuente, filtros, pagina)
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                // Un anime por cada género, con géneros al azar
+                val genero = m.filtros.firstOrNull {
+                    Regex("g[eé]nero|genre|categor").containsMatchIn((it.nombre + " " + it.clave).lowercase())
+                }
+                if (genero != null) {
+                    for ((_, valor) in genero.opciones.shuffled().take(8)) {
+                        if (elegidos.size >= 6) break
+                        tomar(pedir(mapOf(genero.clave to valor), 1), 1)
+                    }
+                }
+                // Si el módulo no tiene géneros (o faltan), páginas al azar del catálogo
+                for (pagina in (2..8).shuffled().take(2) + 1) {
+                    if (elegidos.size >= 6) break
+                    tomar(pedir(emptyMap(), pagina), 6 - elegidos.size)
+                }
+            }
+            runOnUiThread {
+                if (clave != bannerClave) return@runOnUiThread
+                val lista = elegidos.values.toList()
+                if (lista.isNotEmpty()) Repositorio.agregarARegistro(lista)
+                bannerVistos.addAll(elegidos.keys)
+                if (bannerVistos.size > 60) bannerVistos.clear()
+                // Sin conexión o sin catálogo: se usan los del inicio
+                ponerBanner(lista.ifEmpty { propios.filter { it.portada.isNotBlank() }.shuffled().take(6) }, false)
+            }
+        }.start()
+    }
+
+    private fun ponerBanner(lista: List<Item>, cargando: Boolean) {
+        bannerItems = lista
+        bannerIdx = 0
+        val lp = bannerContenedor.layoutParams
+        lp.height = if (lista.isEmpty() && !cargando) altoEstado + dp(80) else altoBanner
+        bannerContenedor.layoutParams = lp
+        fijarBanner()
+        reiniciarTemporizadorBanner()
     }
 
     // Muestra el primer anime del carrusel sin animación
