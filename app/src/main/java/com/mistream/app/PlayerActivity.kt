@@ -395,6 +395,12 @@ class PlayerActivity : Activity() {
             .build()
         val exo = ExoPlayer.Builder(this)
             .setLoadControl(carga)
+            // Arranca suponiendo una conexión modesta (calidad menor) y sube sola a los pocos segundos
+            .setBandwidthMeter(
+                androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(this)
+                    .setInitialBitrateEstimate(900_000L)
+                    .build()
+            )
             .setSeekBackIncrementMs(10000)
             .setSeekForwardIncrementMs(10000)
             .build()
@@ -1773,7 +1779,7 @@ class PlayerActivity : Activity() {
     }
 
     // ---------- Siguiente episodio automático (como Netflix) ----------
-    // Cuando faltan los últimos segundos (donde suele estar el ending) sale una cuenta atrás de 5 s
+    // Cuando faltan los últimos segundos (donde suele estar el ending) sale una cuenta atrás de 10 s
     // y se pasa solo al siguiente episodio. "Cancelar" la quita hasta el próximo episodio.
 
     private lateinit var panelSiguiente: LinearLayout
@@ -1884,7 +1890,7 @@ class PlayerActivity : Activity() {
             return
         }
         if (ticksSiguiente == -1) {
-            ticksSiguiente = 10
+            ticksSiguiente = 20      // 10 segundos
         } else if (exo.playWhenReady && exo.playbackState == Player.STATE_READY) {
             ticksSiguiente--   // en pausa o cargando, la cuenta espera
         }
