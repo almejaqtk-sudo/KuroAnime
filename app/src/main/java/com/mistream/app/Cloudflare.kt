@@ -9,6 +9,9 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
@@ -89,7 +92,7 @@ object Cloudflare {
                 ultimoFallo[host] = System.currentTimeMillis()
                 return false
             }
-            espera.await(70, TimeUnit.SECONDS)
+            espera.await(130, TimeUnit.SECONDS)
             latch = null
             val ok = resuelto
             if (!ok) ultimoFallo[host] = System.currentTimeMillis() else ultimoFallo.remove(host)
@@ -144,7 +147,28 @@ class CloudflareActivity : Activity() {
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
         cm.setAcceptThirdPartyCookies(wv, true)
-        wv.webViewClient = WebViewClient()
+        wv.settings.databaseEnabled = true
+        wv.setBackgroundColor(Color.WHITE)
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, p: Int) {
+                if (p < 100) aviso.text = "Cargando la verificación… $p%"
+            }
+        }
+        wv.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, u: String?) {
+                val titulo = view?.title ?: ""
+                aviso.text = if (titulo.contains("Just a moment", true) || titulo.contains("Un momento", true))
+                    "Si aparece una casilla, tócala. Se cerrará sola.\n(Toca aquí para recargar)"
+                else
+                    "Página abierta: $titulo\nSi no ves ninguna casilla, pulsa Atrás.\n(Toca aquí para recargar)"
+            }
+
+            override fun onReceivedError(view: WebView?, req: WebResourceRequest?, error: WebResourceError?) {
+                if (req?.isForMainFrame == true)
+                    aviso.text = "No se pudo cargar: ${error?.description}\n(Toca aquí para reintentar)"
+            }
+        }
+        aviso.setOnClickListener { wv.reload() }
         web = wv
         raiz.addView(aviso, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         raiz.addView(wv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -152,8 +176,8 @@ class CloudflareActivity : Activity() {
 
         wv.loadUrl(url)
         handler.postDelayed(revisar, 500)
-        // límite: si no se resuelve en 60 s, se cierra
-        handler.postDelayed({ terminar() }, 60_000)
+        // límite: si no se resuelve en 120 s, se cierra
+        handler.postDelayed({ terminar() }, 120_000)
     }
 
     private fun terminar() {

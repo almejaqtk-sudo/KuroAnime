@@ -25,8 +25,13 @@ import java.util.concurrent.atomic.AtomicInteger
 // IMPORTANTE: todas las funciones públicas se llaman desde un hilo secundario, nunca desde el principal.
 object MotorHub {
 
-    internal const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+    // El User-Agent real del WebView del teléfono (sin las marcas "wv"): Cloudflare rechaza
+    // una versión inventada o antigua que no coincide con el motor.
+    internal val USER_AGENT: String by lazy {
+        android.webkit.WebSettings.getDefaultUserAgent(KuroApp.contexto)
+            .replace("; wv", "")
+            .replace("Version/4.0 ", "")
+    }
 
     class Espera {
         val latch = CountDownLatch(1)
@@ -150,7 +155,7 @@ object MotorHub {
             JSONObject.quote(enviar) + "," + JSONObject.quote(metodo) + "," +
             JSONObject.quote(args) + ")"
         avisar(script)
-        val llego = espera.latch.await(90, TimeUnit.SECONDS)
+        val llego = espera.latch.await(180, TimeUnit.SECONDS)
         esperas.remove(id)
         if (!llego) throw RuntimeException("Tiempo agotado en $metodo()")
         if (!espera.ok) throw RuntimeException(espera.texto)
@@ -536,7 +541,11 @@ internal class PuenteHub {
                 var r = pedir(url, o)
                 // Desafío de Cloudflare: se resuelve en un WebView y se repite la petición con su cookie
                 if (Cloudflare.esDesafio(r.codigo, r.texto, r.campos) &&
-                    Cloudflare.resolver(url, r.cookieUsada)) {
+                    // Un POST no se puede abrir en el navegador: se verifica en la portada del sitio
+                    Cloudflare.resolver(
+                        if (o.optString("method", "GET") == "GET") url else URL(url).let { "${it.protocol}://${it.host}/" },
+                        r.cookieUsada
+                    )) {
                     r = pedir(url, o)
                 }
                 val codigo = r.codigo
