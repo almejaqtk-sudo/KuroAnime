@@ -2267,19 +2267,32 @@ class MainActivity : Activity() {
                 ImageLoader.cargar(item.portada, img, item.titulo)
                 // Solo las primeras filas son lanzamientos recientes
                 val aviso = if (inicio + c < 24) avisoDe(item) else null
-                if (aviso != null) {
-                    val b = TextView(this)
-                    b.text = aviso
-                    b.setTextColor(Color.WHITE)
-                    b.textSize = 11f
-                    b.setTypeface(null, Typeface.BOLD)
-                    b.setPadding(dp(8), dp(3), dp(8), dp(3))
-                    b.background = Ui.fondo(this, if (aviso == "ESTRENO") Color.rgb(226, 18, 36) else Ui.ROSA, 8)
+                val esFinal = inicio + c < 24 && Hoy.esFinal(item.titulo, item.ultimo)
+                if (aviso != null || esFinal) {
+                    // Insignias una debajo de otra: HOY / ESTRENO / NUEVO y, debajo, FINALIZADO
+                    val pila = LinearLayout(this)
+                    pila.orientation = LinearLayout.VERTICAL
+                    fun insignia(texto: String, color: Int, margenArriba: Int) {
+                        val b = TextView(this)
+                        b.text = texto
+                        b.setTextColor(Color.WHITE)
+                        b.textSize = 11f
+                        b.setTypeface(null, Typeface.BOLD)
+                        b.setPadding(dp(8), dp(3), dp(8), dp(3))
+                        b.background = Ui.fondo(this, color, 8)
+                        val lpi = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                        lpi.topMargin = margenArriba
+                        pila.addView(b, lpi)
+                    }
+                    if (aviso != null) insignia(aviso, if (aviso == "ESTRENO") Color.rgb(226, 18, 36) else Ui.ROSA, 0)
+                    if (esFinal) insignia("FINALIZADO", Color.rgb(46, 125, 90), if (aviso != null) dp(4) else 0)
                     val lpb = FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT
                     )
                     lpb.setMargins(dp(6), dp(6), 0, 0)
-                    marco.addView(b, lpb)
+                    marco.addView(pila, lpb)
                 }
 
                 val txt = TextView(this)
